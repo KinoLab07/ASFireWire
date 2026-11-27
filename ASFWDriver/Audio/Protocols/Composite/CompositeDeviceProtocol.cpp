@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 ASFireWire Project
+//
+// CompositeDeviceProtocol.cpp - see the header.
+
+#include "CompositeDeviceProtocol.hpp"
+
+#include "../../../Logging/Logging.hpp"
+
+#include <utility>
+
+namespace ASFW::Audio::Composite {
+
+std::shared_ptr<CompositeDeviceProtocol>
+CompositeDeviceProtocol::Create(std::shared_ptr<IDeviceProtocol> primary,
+                                std::shared_ptr<IDeviceProtocol> secondary, uint64_t primaryGuid,
+                                uint64_t secondaryGuid) {
+    if (!primary || !secondary || !primary->AsFamilyDriver() || !secondary->AsFamilyDriver()) {
+        return nullptr;
+    }
+    return std::make_shared<CompositeDeviceProtocol>(std::move(primary), std::move(secondary),
+                                                     primaryGuid, secondaryGuid);
+}
+
+CompositeDeviceProtocol::CompositeDeviceProtocol(std::shared_ptr<IDeviceProtocol> primary,
+                                                 std::shared_ptr<IDeviceProtocol> secondary,
+                                                 uint64_t primaryGuid,
+                                                 uint64_t secondaryGuid) noexcept
+    : primary_(std::move(primary)),
+      secondary_(std::move(secondary)),
+      primaryFamily_(primary_->AsFamilyDriver()),
+      secondaryFamily_(secondary_->AsFamilyDriver()),
+      primaryGuid_(primaryGuid),
+      secondaryGuid_(secondaryGuid) {}
+
+// ---------------------------------------------------------------------------
+// Geometry
+// ---------------------------------------------------------------------------
+
+PrimaryStreamCounts CompositeDeviceProtocol::Counts() const noexcept {
+    const auto caps = primaryFamily_->RuntimeCaps();
+    if (caps.has_value()) {
+        return CountsOf(*caps);
+    }
+    // Before the first read the unit has not reported; DICE defaults to one
+    // stream per direction, which is what an unread Mbox Pro carries.
+    return {.playback = 1, .capture = 1};
+}
+
+AudioStreamRuntimeCaps CompositeDeviceProtocol::MergedOrPrimary(
+    const AudioStreamRuntimeCaps& primary, const AudioStreamRuntimeCaps& secondary) const noexcept {
+    if (auto merged = MergeCaps(primary, secondary)) {
+        return *merged;
+    }
+    ASFW_LOG_WARNING(Audio,
+                     "[Composite] primary=0x%016llx secondary=0x%016llx geometry does not merge "
+                     "(streams out=%u+%u in=%u+%u rate=%u/%u); reporting the primary only",
+                     primaryGuid_, secondaryGuid_, primary.hostToDeviceStreamCount,
+                     secondary.hostToDeviceStreamCount, primary.deviceToHostStreamCount,
+                     secondary.deviceToHostStreamCount, primary.sampleRateHz,
+                     secondary.sampleRateHz);
+    return primary;
+}
+
+bool CompositeDeviceProtocol::GetRuntimeAudioStreamCaps(AudioStreamRuntimeCaps& outCaps) const {
+    AudioStreamRuntimeCaps primary{};
+    AudioStreamRuntimeCaps secondary{};
+    const bool hasPrimary = primary_->GetRuntimeAudioStreamCaps(primary);
+    const bool hasSecondary = secondary_->GetRuntimeAudioStreamCaps(secondary);
+    if (!hasPrimary || !hasSecondary) {
+        ASFW_LOG(Audio, "[Composite] caps unavailable primary=%d secondary=%d (0x%016llx)",
+                 hasPrimary, hasSecondary, primaryGuid_);
+        return false;
+    }
+    const auto merged = MergeCaps(primary, secondary);
+    if (!merged) {
+        ASFW_LOG(Audio,
+                 "[Composite] caps do not merge streams out=%u+%u in=%u+%u (0x%016llx)",
+                 primary.hostToDeviceStreamCount, secondary.hostToDeviceStreamCount,
+                 primary.deviceToHostStreamCount, secondary.deviceToHostStreamCount, primaryGuid_);
+        return false;
+    }
+    outCaps = *merged;
+    return true;
+}
+
+std::shared_ptr<const std::vector<Runtime::RateFormation>>
+CompositeDeviceProtocol::RateFormations() const {
+    const auto primary = primary_->RateFormations();
+    const auto secondary = secondary_->RateFormations();
+    if (!primary || !secondary) {
+        return {};
+    }
+    return std::make_shared<const std::vector<Runtime::RateFormation>>(
+        MergeFormations(*primary, *secondary));
+}
+
+void CompositeDeviceProtocol::ReadRateObservation(
+    std::function<void(IOReturn, RateHardwareObservation)> callback) {
+    auto self = std::static_pointer_cast<CompositeDeviceProtocol>(shared_from_this());
+    primary_->ReadRateObservation(
+        [self, callback = std::move(callback)](IOReturn status, RateHardwareObservation primary) mutable {
+            if (status != kIOReturnSuccess) {
+                callback(status, primary);
+                return;
+            }
+            self->secondary_->ReadRateObservation(
+                [self, primary, callback = std::move(callback)](IOReturn secondaryStatus,
+                                                                RateHardwareObservation secondary) {
+                    if (secondaryStatus != kIOReturnSuccess) {
+                        callback(secondaryStatus, primary);
+                        return;
+                    }
+                    RateHardwareObservation joined = primary;
+                    joined.caps = self->MergedOrPrimary(primary.caps, secondary.caps);
+                    joined.clockConfirmed = primary.clockConfirmed && secondary.clockConfirmed;
+                    callback(kIOReturnSuccess, joined);
+                });
+        });
+}
+
+void CompositeDeviceProtocol::EnsureRuntimeStreamGeometry(std::function<void(IOReturn)> callback) {
+    auto self = std::static_pointer_cast<CompositeDeviceProtocol>(shared_from_this());
+    primary_->EnsureRuntimeStreamGeometry(
+        [self, callback = std::move(callback)](IOReturn status) mutable {
+            if (status != kIOReturnSuccess) {
+                callback(status);
+                return;
+            }
+            self->secondary_->EnsureRuntimeStreamGeometry(std::move(callback));
+        });
+}
+
+bool CompositeDeviceProtocol::GetChannelLabels(std::vector<std::string>& inNames,
+                                               std::vector<std::string>& outNames) const {
+    std::vector<std::string> primaryIn;
+    std::vector<std::string> primaryOut;
+    std::vector<std::string> secondaryIn;
+    std::vector<std::string> secondaryOut;
+    if (!primary_->GetChannelLabels(primaryIn, primaryOut) ||
+        !secondary_->GetChannelLabels(secondaryIn, secondaryOut)) {
+        return false;
+    }
+    MergeLabels(primaryIn, secondaryIn, inNames);
+    MergeLabels(primaryOut, secondaryOut, outNames);
+    return true;
+}
+
+IOReturn CompositeDeviceProtocol::StopDuplex() {
+    const IOReturn secondary = secondary_->StopDuplex();
+    const IOReturn primary = primary_->StopDuplex();
+    return primary != kIOReturnSuccess ? primary : secondary;
+}
+
+void CompositeDeviceProtocol::RebindNotifications(VoidCallback callback) {
+    auto self = std::static_pointer_cast<CompositeDeviceProtocol>(shared_from_this());
+    primary_->RebindNotifications([self, callback = std::move(callback)](IOReturn status) mutable {
+        self->secondary_->RebindNotifications(
+            [status, callback = std::move(callback)](IOReturn secondaryStatus) {
+                callback(status != kIOReturnSuccess ? status : secondaryStatus);
+            });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// FamilyDriver: primary first, then secondary
+// ---------------------------------------------------------------------------
+
+IOReturn CompositeDeviceProtocol::LoadGeometry() {
+    const IOReturn primary = primaryFamily_->LoadGeometry();
+    const IOReturn secondary = secondaryFamily_->LoadGeometry();
+    return primary != kIOReturnSuccess ? primary : secondary;
+}
+
+std::optional<AudioStreamRuntimeCaps> CompositeDeviceProtocol::RuntimeCaps() const {
+    const auto primary = primaryFamily_->RuntimeCaps();
+    const auto secondary = secondaryFamily_->RuntimeCaps();
+    if (!primary || !secondary) {
+        return std::nullopt;
+    }
+    return MergeCaps(*primary, *secondary);
+}
+
+std::expected<DuplexPrepareResult, IOReturn> CompositeDeviceProtocol::Configure(
+    const AudioDuplexChannels& channels, const AudioClockConfig& clock) {
+    const PrimaryStreamCounts counts = Counts();
+    const auto primary = primaryFamily_->Configure(PrimaryChannels(channels, counts), clock);
+    if (!primary) {
+        return std::unexpected(primary.error());
+    }
+    // Same clock request for the secondary. Until the units share a word
+    // clock, each runs on its own internal clock at the requested rate.
+    const auto secondary = secondaryFamily_->Configure(SecondaryChannels(channels, counts), clock);
+    if (!secondary) {
+        ASFW_LOG_ERROR(Audio, "[Composite] secondary 0x%016llx Configure failed kr=0x%08x",
+                       secondaryGuid_, secondary.error());
+        return std::unexpected(secondary.error());
+    }
+    DuplexPrepareResult joined = *primary;
+    joined.channels = JoinChannels(primary->channels, secondary->channels);
+    joined.runtimeCaps = MergedOrPrimary(primary->runtimeCaps, secondary->runtimeCaps);
+    return joined;
+}
+
+std::expected<AudioDuplexChannels, IOReturn>
+CompositeDeviceProtocol::AssignChannels(const AudioDuplexChannels& channels) {
+    const PrimaryStreamCounts counts = Counts();
+    const auto primary = primaryFamily_->AssignChannels(PrimaryChannels(channels, counts));
+    if (!primary) {
+        return std::unexpected(primary.error());
+    }
+    const auto secondary = secondaryFamily_->AssignChannels(SecondaryChannels(channels, counts));
+    if (!secondary) {
+        ASFW_LOG_ERROR(Audio, "[Composite] secondary 0x%016llx AssignChannels failed kr=0x%08x",
+                       secondaryGuid_, secondary.error());
+        return std::unexpected(secondary.error());
+    }
+    return JoinChannels(*primary, *secondary);
+}
+
+std::optional<uint32_t> CompositeDeviceProtocol::PostEnableDelayMs() const noexcept {
+    const auto primary = primaryFamily_->PostEnableDelayMs();
+    const auto secondary = secondaryFamily_->PostEnableDelayMs();
+    if (!primary) return secondary;
+    if (!secondary) return primary;
+    return *primary > *secondary ? *primary : *secondary;
+}
+
+std::expected<DuplexHealthResult, IOReturn> CompositeDeviceProtocol::ReadHealth(uint32_t timeoutMs) {
+    const auto primary = primaryFamily_->ReadHealth(timeoutMs);
+    if (!primary) {
+        return primary;
+    }
+    const auto secondary = secondaryFamily_->ReadHealth(timeoutMs);
+    if (!secondary) {
+        return std::unexpected(secondary.error());
+    }
+    DuplexHealthResult joined = *primary;
+    joined.sourceLocked = primary->sourceLocked && secondary->sourceLocked;
+    joined.clockReferenceHealthy = primary->clockReferenceHealthy && secondary->clockReferenceHealthy;
+    joined.runtimeCaps = MergedOrPrimary(primary->runtimeCaps, secondary->runtimeCaps);
+    return joined;
+}
+
+std::expected<DuplexStageResult, IOReturn> CompositeDeviceProtocol::ArmDeviceRx() {
+    const auto primary = primaryFamily_->ArmDeviceRx();
+    if (!primary) {
+        return primary;
+    }
+    const auto secondary = secondaryFamily_->ArmDeviceRx();
+    if (!secondary) {
+        ASFW_LOG_ERROR(Audio, "[Composite] secondary 0x%016llx ArmDeviceRx failed kr=0x%08x",
+                       secondaryGuid_, secondary.error());
+        return std::unexpected(secondary.error());
+    }
+    DuplexStageResult joined = *primary;
+    joined.channels = JoinChannels(primary->channels, secondary->channels);
+    // A stage that does not report geometry leaves hostOutputPcmChannels at 0,
+    // which the session reads as "keep the caps you have".
+    if (primary->runtimeCaps.hostOutputPcmChannels != 0 &&
+        secondary->runtimeCaps.hostOutputPcmChannels != 0) {
+        joined.runtimeCaps = MergedOrPrimary(primary->runtimeCaps, secondary->runtimeCaps);
+    } else {
+        joined.runtimeCaps = {};
+    }
+    return joined;
+}
+
+std::expected<DuplexStageResult, IOReturn> CompositeDeviceProtocol::ArmDeviceTxAndEnable() {
+    const auto primary = primaryFamily_->ArmDeviceTxAndEnable();
+    if (!primary) {
+        return primary;
+    }
+    const auto secondary = secondaryFamily_->ArmDeviceTxAndEnable();
+    if (!secondary) {
+        ASFW_LOG_ERROR(Audio, "[Composite] secondary 0x%016llx ArmDeviceTxAndEnable failed kr=0x%08x",
+                       secondaryGuid_, secondary.error());
+        return std::unexpected(secondary.error());
+    }
+    DuplexStageResult joined = *primary;
+    joined.channels = JoinChannels(primary->channels, secondary->channels);
+    if (primary->runtimeCaps.hostOutputPcmChannels != 0 &&
+        secondary->runtimeCaps.hostOutputPcmChannels != 0) {
+        joined.runtimeCaps = MergedOrPrimary(primary->runtimeCaps, secondary->runtimeCaps);
+    } else {
+        joined.runtimeCaps = {};
+    }
+    return joined;
+}
+
+std::expected<DuplexConfirmResult, IOReturn> CompositeDeviceProtocol::Confirm() {
+    const auto primary = primaryFamily_->Confirm();
+    if (!primary) {
+        return primary;
+    }
+    const auto secondary = secondaryFamily_->Confirm();
+    if (!secondary) {
+        ASFW_LOG_ERROR(Audio, "[Composite] secondary 0x%016llx Confirm failed kr=0x%08x",
+                       secondaryGuid_, secondary.error());
+        return std::unexpected(secondary.error());
+    }
+    DuplexConfirmResult joined = *primary;
+    joined.channels = JoinChannels(primary->channels, secondary->channels);
+    joined.runtimeCaps = MergedOrPrimary(primary->runtimeCaps, secondary->runtimeCaps);
+    ASFW_LOG(Audio,
+             "[Composite] running primary=0x%016llx secondary=0x%016llx out=%u in=%u streams out=%u in=%u",
+             primaryGuid_, secondaryGuid_, joined.runtimeCaps.hostOutputPcmChannels,
+             joined.runtimeCaps.hostInputPcmChannels, joined.runtimeCaps.hostToDeviceStreamCount,
+             joined.runtimeCaps.deviceToHostStreamCount);
+    return joined;
+}
+
+std::expected<DuplexClockApplyResult, IOReturn>
+CompositeDeviceProtocol::ApplyClockIdle(const AudioClockConfig& clock) {
+    const auto primary = primaryFamily_->ApplyClockIdle(clock);
+    if (!primary) {
+        return primary;
+    }
+    const auto secondary = secondaryFamily_->ApplyClockIdle(clock);
+    if (!secondary) {
+        ASFW_LOG_ERROR(Audio, "[Composite] secondary 0x%016llx ApplyClockIdle failed kr=0x%08x",
+                       secondaryGuid_, secondary.error());
+        return std::unexpected(secondary.error());
+    }
+    DuplexClockApplyResult joined = *primary;
+    joined.runtimeCaps = MergedOrPrimary(primary->runtimeCaps, secondary->runtimeCaps);
+    return joined;
+}
+
+// ---------------------------------------------------------------------------
+// Stopping: secondary first, then primary. Both always run; the first error
+// is the primary's if it has one.
+// ---------------------------------------------------------------------------
+
+IOReturn CompositeDeviceProtocol::DisconnectPlayback() {
+    const IOReturn secondary = secondaryFamily_->DisconnectPlayback();
+    const IOReturn primary = primaryFamily_->DisconnectPlayback();
+    return primary != kIOReturnSuccess ? primary : secondary;
+}
+
+IOReturn CompositeDeviceProtocol::DisconnectCapture() {
+    const IOReturn secondary = secondaryFamily_->DisconnectCapture();
+    const IOReturn primary = primaryFamily_->DisconnectCapture();
+    return primary != kIOReturnSuccess ? primary : secondary;
+}
+
+IOReturn CompositeDeviceProtocol::BreakConnections() {
+    const IOReturn secondary = secondaryFamily_->BreakConnections();
+    const IOReturn primary = primaryFamily_->BreakConnections();
+    return primary != kIOReturnSuccess ? primary : secondary;
+}
+
+IOReturn CompositeDeviceProtocol::Stop() {
+    const IOReturn secondary = secondaryFamily_->Stop();
+    const IOReturn primary = primaryFamily_->Stop();
+    return primary != kIOReturnSuccess ? primary : secondary;
+}
+
+} // namespace ASFW::Audio::Composite

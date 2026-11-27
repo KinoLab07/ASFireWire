@@ -6,6 +6,7 @@
 #include "AudioEndpointRuntime.hpp"
 #include "../../Logging/Logging.hpp"
 #include "../Protocols/IDeviceProtocol.hpp"
+#include "../Protocols/Composite/CompositeDeviceProtocol.hpp"
 #include "../../Discovery/DiscoveryTypes.hpp"
 #include "../../Discovery/DeviceRegistry.hpp"
 #include "../../DeviceProfiles/Audio/ResolvedDevicePolicy.hpp"
@@ -41,6 +42,12 @@ std::shared_ptr<IDeviceProtocol> AudioRuntimeRegistry::FindShared(uint64_t guid)
     std::shared_ptr<IDeviceProtocol> result;
     if (lock_) {
         IOLockLock(lock_);
+        if (const auto composite = compositesByPrimary_.find(guid);
+            composite != compositesByPrimary_.end()) {
+            result = composite->second;
+            IOLockUnlock(lock_);
+            return result;
+        }
         auto it = protocolsByGuid_.find(guid);
         if (it != protocolsByGuid_.end()) {
             result = it->second; // copy keeps the protocol alive past the lock
@@ -131,6 +138,13 @@ std::shared_ptr<IDeviceProtocol> AudioRuntimeRegistry::EnsureForDevice(
     if (!route.has_value()) {
         return nullptr;
     }
+    // The farther unit of a shared factory GUID: remember it for the nearer
+    // one (keyed by the factory GUID itself), which discovery visits next.
+    const uint64_t observedGuid = record.identity.observedGuid;
+    const bool secondaryUnit = observedGuid != 0 && observedGuid != guid;
+    if (secondaryUnit) {
+        NoteSecondaryUnit(observedGuid, guid);
+    }
     const auto* policy = DeviceProfiles::Audio::CurrentAudioPolicy(record);
     if (policy == nullptr || policy->route != *route ||
         !routeRegistry.IsCurrent(*route) ||
@@ -212,6 +226,9 @@ std::shared_ptr<IDeviceProtocol> AudioRuntimeRegistry::EnsureForDevice(
         protocolsByGuid_[guid] = shared;
         IOLockUnlock(lock_);
     }
+    if (!secondaryUnit && PairOnPrimaryCreated(guid)) {
+        return FindShared(guid);
+    }
     return shared;
 #else
     (void)busOps;
@@ -238,11 +255,90 @@ void AudioRuntimeRegistry::Insert(uint64_t guid,
     }
 }
 
+void AudioRuntimeRegistry::NoteSecondaryUnit(uint64_t primaryGuid, uint64_t secondaryGuid) noexcept {
+    if (!lock_ || primaryGuid == 0 || secondaryGuid == 0) return;
+    IOLockLock(lock_);
+    const auto [it, inserted] = secondaryByPrimary_.try_emplace(primaryGuid, secondaryGuid);
+    const uint64_t kept = it->second;
+    IOLockUnlock(lock_);
+    if (!inserted && kept != secondaryGuid) {
+        // One composite pairs two units; a third waits for a later design.
+        ASFW_LOG(Audio,
+                 "[Composite] primary=0x%016llx already paired with 0x%016llx; unit 0x%016llx "
+                 "stays unused",
+                 primaryGuid, kept, secondaryGuid);
+    }
+}
+
+bool AudioRuntimeRegistry::PairOnPrimaryCreated(uint64_t primaryGuid) noexcept {
+    if (!lock_) return false;
+    std::shared_ptr<IDeviceProtocol> primary;
+    std::shared_ptr<IDeviceProtocol> secondary;
+    uint64_t secondaryGuid = 0;
+    IOLockLock(lock_);
+    if (const auto pending = secondaryByPrimary_.find(primaryGuid);
+        pending != secondaryByPrimary_.end() && !compositesByPrimary_.contains(primaryGuid)) {
+        secondaryGuid = pending->second;
+        if (const auto it = protocolsByGuid_.find(primaryGuid); it != protocolsByGuid_.end()) {
+            primary = it->second;
+        }
+        if (const auto it = protocolsByGuid_.find(secondaryGuid); it != protocolsByGuid_.end()) {
+            secondary = it->second;
+        }
+    }
+    IOLockUnlock(lock_);
+    if (!primary || !secondary) return false;
+
+    auto composite = Composite::CompositeDeviceProtocol::Create(primary, secondary, primaryGuid,
+                                                                secondaryGuid);
+    if (!composite) {
+        ASFW_LOG_ERROR(Audio,
+                       "[Composite] cannot pair primary=0x%016llx secondary=0x%016llx: a unit "
+                       "has no streaming driver",
+                       primaryGuid, secondaryGuid);
+        return false;
+    }
+    IOLockLock(lock_);
+    compositesByPrimary_[primaryGuid] = std::move(composite);
+    IOLockUnlock(lock_);
+    ASFW_LOG(Audio, "[Composite] paired primary=0x%016llx with secondary=0x%016llx", primaryGuid,
+             secondaryGuid);
+    return true;
+}
+
+bool AudioRuntimeRegistry::HasComposite(uint64_t primaryGuid) const noexcept {
+    if (!lock_) return false;
+    IOLockLock(lock_);
+    const bool found = compositesByPrimary_.contains(primaryGuid);
+    IOLockUnlock(lock_);
+    return found;
+}
+
 void AudioRuntimeRegistry::Remove(uint64_t guid) noexcept {
     std::shared_ptr<IDeviceProtocol> removed; // destruct outside the lock
     std::shared_ptr<AudioEndpointRuntime> removedEndpoint;
+    std::shared_ptr<IDeviceProtocol> removedComposite;
     if (lock_) {
         IOLockLock(lock_);
+        // Either unit leaving dissolves the pair. A primary whose nub was
+        // published with the composite geometry keeps it until it is
+        // rediscovered on its own (see the manual: power both units together).
+        for (auto it = compositesByPrimary_.begin(); it != compositesByPrimary_.end();) {
+            const auto* composite =
+                static_cast<const Composite::CompositeDeviceProtocol*>(it->second.get());
+            if (it->first == guid || composite->SecondaryGuid() == guid) {
+                ASFW_LOG(Audio, "[Composite] unit 0x%016llx left; dissolving pair primary=0x%016llx",
+                         guid, it->first);
+                removedComposite = std::move(it->second);
+                it = compositesByPrimary_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = secondaryByPrimary_.begin(); it != secondaryByPrimary_.end();) {
+            it = (it->first == guid || it->second == guid) ? secondaryByPrimary_.erase(it)
+                                                           : std::next(it);
+        }
         auto it = protocolsByGuid_.find(guid);
         if (it != protocolsByGuid_.end()) {
             removed = std::move(it->second);
@@ -280,6 +376,8 @@ void AudioRuntimeRegistry::Clear() noexcept {
         IOLockLock(lock_);
         drained.swap(protocolsByGuid_);
         drainedEndpoints.swap(endpointsByGuid_);
+        compositesByPrimary_.clear();
+        secondaryByPrimary_.clear();
         IOLockUnlock(lock_);
     }
     // drained destructs here, outside the lock, releasing each protocol.

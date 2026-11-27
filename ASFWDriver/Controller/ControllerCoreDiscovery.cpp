@@ -617,7 +617,27 @@ void ControllerCore::OnDiscoveryScanComplete(Discovery::Generation gen,
     const auto topologyForSpeed = deps_.topology ? deps_.topology->LatestSnapshot()
                                                  : std::nullopt;
 
-    for (size_t romIndex = 0; romIndex < roms.size(); ++romIndex) {
+    // Units keyed by a derived GUID (the farther units of a shared factory
+    // GUID) go first. Their audio protocols must exist before the nearest
+    // unit's does, so the audio runtime can pair them and the nearest unit is
+    // published once, with the composite geometry: a live nub's geometry is
+    // never replaced afterwards.
+    std::vector<size_t> romOrder;
+    romOrder.reserve(roms.size());
+    for (size_t i = 0; i < roms.size(); ++i) {
+        const auto key = registryKeyByRomIndex.find(i);
+        if (key != registryKeyByRomIndex.end() && key->second != roms[i].bib.guid) {
+            romOrder.push_back(i);
+        }
+    }
+    for (size_t i = 0; i < roms.size(); ++i) {
+        const auto key = registryKeyByRomIndex.find(i);
+        if (key == registryKeyByRomIndex.end() || key->second == roms[i].bib.guid) {
+            romOrder.push_back(i);
+        }
+    }
+
+    for (const size_t romIndex : romOrder) {
         const auto& rom = roms[romIndex];
         const auto nodeId = ASFW::Discovery::TryOperationalNodeId(rom.nodeId);
         if (!nodeId.has_value()) {

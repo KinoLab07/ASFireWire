@@ -101,6 +101,16 @@ public:
     // through EnsureForDevice + DeviceProtocolFactory.
     void Insert(uint64_t guid, std::shared_ptr<IDeviceProtocol> protocol) noexcept;
 
+    // Composite of two units sharing a factory GUID (issue #280). Discovery
+    // registers the farther unit first (NoteSecondaryUnit), then the nearer
+    // one; when the nearer one's protocol is created, PairOnPrimaryCreated
+    // wraps both and FindShared(primary) returns the composite from then on.
+    // A pair is never formed for a primary that already existed: its nub, if
+    // any, was published with its own geometry, which is never replaced.
+    void NoteSecondaryUnit(uint64_t primaryGuid, uint64_t secondaryGuid) noexcept;
+    [[nodiscard]] bool PairOnPrimaryCreated(uint64_t primaryGuid) noexcept;
+    [[nodiscard]] bool HasComposite(uint64_t primaryGuid) const noexcept;
+
     void CancelPendingPreparation() noexcept;
     void Remove(uint64_t guid) noexcept;
     void Clear() noexcept;
@@ -109,6 +119,10 @@ private:
     IOLock* lock_{nullptr};
     std::unordered_map<uint64_t, std::shared_ptr<IDeviceProtocol>> protocolsByGuid_;
     std::unordered_map<uint64_t, std::shared_ptr<AudioEndpointRuntime>> endpointsByGuid_;
+    // primary GUID -> composite of primary and secondary unit protocols.
+    std::unordered_map<uint64_t, std::shared_ptr<IDeviceProtocol>> compositesByPrimary_;
+    // primary GUID -> the farther unit waiting to be paired with it.
+    std::unordered_map<uint64_t, uint64_t> secondaryByPrimary_;
     CMP::CMPClient* cmpClient_{nullptr};
     Scheduling::ITimerScheduler* timerScheduler_{nullptr};
     DICE::DiceNotificationRouter* diceNotifications_{nullptr};
