@@ -125,7 +125,15 @@ public:
     [[nodiscard]] IOReturn Stop() override;
 
 private:
+    // The secondary's receiver sometimes never locks to its stream on a start
+    // (about half the starts on two Mbox Pro, 2026-11-27; a later start
+    // recovers). Wait for ARX1 lock and, failing that, restart the secondary
+    // alone while the primary keeps streaming.
+    [[nodiscard]] bool AwaitSecondaryReceiverLock(uint32_t timeoutMs);
+    [[nodiscard]] bool RestartSecondary();
     [[nodiscard]] PrimaryStreamCounts Counts() const noexcept;
+    AudioDuplexChannels lastChannels_{};
+    AudioClockConfig lastClock_{};
     [[nodiscard]] AudioStreamRuntimeCaps MergedOrPrimary(const AudioStreamRuntimeCaps& primary,
                                                          const AudioStreamRuntimeCaps& secondary) const noexcept;
 

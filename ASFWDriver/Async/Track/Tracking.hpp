@@ -245,6 +245,14 @@ public:
         uint8_t label = static_cast<uint8_t>(handle.value - 1);
 
         bool found = txnMgr_->WithTransaction(TLabel{label}, [&](Transaction* txn) {
+            // The AT completion may already have run (it marks the packet
+            // posted itself and owns the deadline from there): never move the
+            // state back.
+            if (txn->state() != TransactionState::Submitted) {
+                ASFW_LOG_V2(Async, "OnTxPosted: tLabel=%u already %{public}s; completion ran first",
+                            txn->label().value, ToString(txn->state()));
+                return;
+            }
             // Transition to ATPosted state
             txn->TransitionTo(TransactionState::ATPosted, "OnTxPosted");
 

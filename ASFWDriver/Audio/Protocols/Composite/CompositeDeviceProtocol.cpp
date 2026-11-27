@@ -184,6 +184,8 @@ std::optional<AudioStreamRuntimeCaps> CompositeDeviceProtocol::RuntimeCaps() con
 std::expected<DuplexPrepareResult, IOReturn> CompositeDeviceProtocol::Configure(
     const AudioDuplexChannels& channels, const AudioClockConfig& clock) {
     const PrimaryStreamCounts counts = Counts();
+    lastChannels_ = channels;
+    lastClock_ = clock;
     const auto primary = primaryFamily_->Configure(PrimaryChannels(channels, counts), clock);
     if (!primary) {
         return std::unexpected(primary.error());
@@ -207,6 +209,7 @@ std::expected<DuplexPrepareResult, IOReturn> CompositeDeviceProtocol::Configure(
 std::expected<AudioDuplexChannels, IOReturn>
 CompositeDeviceProtocol::AssignChannels(const AudioDuplexChannels& channels) {
     const PrimaryStreamCounts counts = Counts();
+    lastChannels_ = channels;
     const auto primary = primaryFamily_->AssignChannels(PrimaryChannels(channels, counts));
     if (!primary) {
         return std::unexpected(primary.error());
@@ -308,6 +311,19 @@ std::expected<DuplexConfirmResult, IOReturn> CompositeDeviceProtocol::Confirm() 
     // (0x200) and its receiver stopped seeing the stream (EXT 0x00) even
     // after returning to the internal clock, until a reboot.
     // FollowReceivedStreamClock() stays for that investigation.
+    // DICE EXT_STATUS bit 6: ARX1 (the first receiver) locked to its stream.
+    if (!AwaitSecondaryReceiverLock(1000)) {
+        bool recovered = false;
+        for (uint32_t attempt = 1; attempt <= 3 && !recovered; ++attempt) {
+            ASFW_LOG(Audio,
+                     "[Composite] secondary 0x%016llx receiver not locked; restarting it alone "
+                     "(attempt %u)",
+                     secondaryGuid_, attempt);
+            recovered = RestartSecondary() && AwaitSecondaryReceiverLock(1000);
+        }
+        ASFW_LOG(Audio, "[Composite] secondary 0x%016llx receiver %{public}s", secondaryGuid_,
+                 recovered ? "locked after restart" : "still not locked; its outputs stay silent");
+    }
     DuplexConfirmResult joined = *primary;
     joined.channels = JoinChannels(primary->channels, secondary->channels);
     joined.runtimeCaps = MergedOrPrimary(primary->runtimeCaps, secondary->runtimeCaps);
@@ -319,21 +335,48 @@ std::expected<DuplexConfirmResult, IOReturn> CompositeDeviceProtocol::Confirm() 
     return joined;
 }
 
+bool CompositeDeviceProtocol::AwaitSecondaryReceiverLock(uint32_t timeoutMs) {
+    constexpr uint32_t kArx1Locked = 0x40;
+    for (uint32_t waited = 0; waited <= timeoutMs; waited += 100) {
+        const auto health = secondaryFamily_->ReadHealth(100);
+        if (health && (health->extStatus & kArx1Locked) != 0) {
+            return true;
+        }
+        IOSleep(100);
+    }
+    return false;
+}
+
+bool CompositeDeviceProtocol::RestartSecondary() {
+    const PrimaryStreamCounts counts = Counts();
+    const AudioDuplexChannels channels = SecondaryChannels(lastChannels_, counts);
+    (void)secondaryFamily_->Stop();
+    (void)secondary_->UseInternalClock();
+    if (!secondaryFamily_->Configure(channels, lastClock_)) return false;
+    if (!secondaryFamily_->AssignChannels(channels)) return false;
+    if (!secondaryFamily_->ArmDeviceRx()) return false;
+    if (!secondaryFamily_->ArmDeviceTxAndEnable()) return false;
+    return secondaryFamily_->Confirm().has_value();
+}
+
 std::expected<DuplexClockApplyResult, IOReturn>
 CompositeDeviceProtocol::ApplyClockIdle(const AudioClockConfig& clock) {
+    // The idle rate change runs on the primary only. Hardware, 2026-11-27
+    // (two Mbox Pro, the 44.1 -> 48 kHz change CoreAudio makes at every
+    // boot): when the secondary's idle clock apply succeeded, its receiver
+    // never locked to its stream again ("NEVER observed locked") until a
+    // reboot; when it failed and the session restarted through Configure,
+    // the secondary played. Configure sets the secondary's rate at the next
+    // start, as it already does when the unit is not at the target.
     const auto primary = primaryFamily_->ApplyClockIdle(clock);
     if (!primary) {
         return primary;
     }
-    (void)secondary_->UseInternalClock();
-    const auto secondary = secondaryFamily_->ApplyClockIdle(clock);
-    if (!secondary) {
-        ASFW_LOG_ERROR(Audio, "[Composite] secondary 0x%016llx ApplyClockIdle failed kr=0x%08x",
-                       secondaryGuid_, secondary.error());
-        return std::unexpected(secondary.error());
-    }
     DuplexClockApplyResult joined = *primary;
-    joined.runtimeCaps = MergedOrPrimary(primary->runtimeCaps, secondary->runtimeCaps);
+    const auto secondaryCaps = secondaryFamily_->RuntimeCaps();
+    joined.runtimeCaps = secondaryCaps ? MergedOrPrimary(primary->runtimeCaps, *secondaryCaps)
+                                       : primary->runtimeCaps;
+    joined.runtimeCaps.sampleRateHz = primary->runtimeCaps.sampleRateHz;
     return joined;
 }
 

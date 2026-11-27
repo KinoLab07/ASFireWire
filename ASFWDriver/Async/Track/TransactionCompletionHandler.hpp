@@ -122,6 +122,23 @@ public:
                 return;
             }
 
+            // The AT completion can be dispatched before the submitting path
+            // has marked the packet posted (OnTxPosted). The completion is the
+            // proof that it was posted, so take that step here. Hardware,
+            // 2026-11-27, two DICE units streaming during a rate change:
+            // "ILLEGAL STATE TRANSITION: Submitted -> ATCompleted
+            // (OnATCompletion: ackPending)" then the debug assert aborted the
+            // dext.
+            if (state == TransactionState::Submitted) {
+                ASFW_LOG_V1(Async,
+                            "OnATCompletion: tLabel=%u completion before OnTxPosted; marking posted",
+                            comp.tLabel);
+                txn->TransitionTo(TransactionState::ATPosted, "OnATCompletion: completion before post");
+                // OnTxPosted will skip its deadline now; give the response
+                // wait one, as it would have (one split timeout).
+                txn->SetDeadline(requestTimeUs + uint64_t{splitTimeout_->Cycles()} * 125u);
+            }
+
             // Store ACK code in transaction for timeout handler
             txn->SetAckCode(comp.ackCode);
 

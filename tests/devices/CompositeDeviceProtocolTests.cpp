@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -90,7 +91,8 @@ public:
     }
     std::expected<DuplexHealthResult, IOReturn> ReadHealth(uint32_t) override {
         Log("health");
-        return DuplexHealthResult{.generation = Generation{1}, .runtimeCaps = caps_, .sourceLocked = locked};
+        return DuplexHealthResult{.generation = Generation{1}, .runtimeCaps = caps_, .sourceLocked = locked,
+                                  .extStatus = locked ? 0x40U : 0U};
     }
     std::expected<DuplexStageResult, IOReturn> ArmDeviceRx() override { return Stage("arm_rx"); }
     std::expected<DuplexStageResult, IOReturn> ArmDeviceTxAndEnable() override { return Stage("arm_tx"); }
@@ -245,6 +247,8 @@ TEST(CompositeDeviceProtocol, StartRunsEachStageOnThePrimaryThenTheSecondary) {
         "A arm_rx",               "B arm_rx",
         "A arm_tx",               "B arm_tx",
         "A confirm",              "B confirm",
+        // The secondary's receiver lock is checked once both run.
+        "B health",
     };
     EXPECT_EQ(p.trace, expected);
 }
@@ -263,6 +267,21 @@ TEST(CompositeDeviceProtocol, ASecondaryFailureFailsTheStage) {
     auto& family = *p.composite->AsFamilyDriver();
     EXPECT_FALSE(family.ArmDeviceRx().has_value());
     EXPECT_EQ(p.trace, (std::vector<std::string>{"A arm_rx", "B arm_rx"}));
+}
+
+// A start whose secondary receiver never locks restarts the secondary alone.
+TEST(CompositeDeviceProtocol, AnUnlockedSecondaryIsRestartedAloneAfterConfirm) {
+    Pair p;
+    auto& family = *p.composite->AsFamilyDriver();
+    ASSERT_TRUE(family.Configure(CompositeChannels(), AudioClockConfig{.sampleRateHz = 48000}).has_value());
+    p.b->locked = false;
+    p.trace.clear();
+    ASSERT_TRUE(family.Confirm().has_value());
+    // Three restarts of B only; A is confirmed once and never touched again.
+    EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("A confirm")), 1);
+    EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("B stop")), 3);
+    EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("A stop")), 0);
+    EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("B configure out=5 in=6")), 3);
 }
 
 TEST(CompositeDeviceProtocol, HealthIsLockedOnlyIfBothUnitsAre) {
