@@ -721,8 +721,17 @@ uint32_t PrepareTransmitSlots(ASFWAudioDriver_IVars& ivars,
         // disposition), differing only in payload (channels 17–32). Best-effort:
         // a secondary hiccup must never stall the master (channels 1–16).
         if (ivars.runtime.txSecondaryActive) {
-            (void)ivars.runtime.txStreamEngineSecondary.PrepareNextTransmitSlot(
-                nextPacketToPrepare, timing);
+            const auto secondaryResult =
+                ivars.runtime.txStreamEngineSecondary.PrepareNextTransmitSlot(
+                    nextPacketToPrepare, timing);
+            if (secondaryResult ==
+                ASFW::Protocols::Audio::DICE::TxSlotPrepareResult::kPrepared) {
+                ivars.runtime.txSecondaryPrepared.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                ivars.runtime.txSecondaryFailed.fetch_add(1, std::memory_order_relaxed);
+                ivars.runtime.txSecondaryLastFailure.store(
+                    static_cast<uint8_t>(secondaryResult), std::memory_order_relaxed);
+            }
         }
 
         const uint32_t slotIdx =
@@ -1666,6 +1675,23 @@ void IMPL(ASFWAudioDriver, TxPreparationReady)
                      fill.framesMissedFinality.load(std::memory_order_relaxed),
                      directControl->playbackRingWriteFrame.load(std::memory_order_relaxed),
                      directControl->playbackRingReadFrame.load(std::memory_order_relaxed));
+            if (ivars->runtime.txSecondaryActive.load(std::memory_order_relaxed)) {
+                // Composite devices (#280): the secondary unit plays nothing
+                // while its meters show signal. Did its slots get prepared,
+                // and did host samples reach them?
+                const auto& fill2 = ivars->runtime.txStreamEngineSecondary.PayloadWriterCounters();
+                ASFW_LOG(DirectAudio,
+                         "[TxSecondary] prepared=%llu failed=%llu lastFailure=%u "
+                         "written=%llu noPkt=%llu outside=%llu missed=%llu",
+                         ivars->runtime.txSecondaryPrepared.load(std::memory_order_relaxed),
+                         ivars->runtime.txSecondaryFailed.load(std::memory_order_relaxed),
+                         static_cast<unsigned>(ivars->runtime.txSecondaryLastFailure.load(
+                             std::memory_order_relaxed)),
+                         fill2.framesWritten.load(std::memory_order_relaxed),
+                         fill2.framesWithoutPacket.load(std::memory_order_relaxed),
+                         fill2.framesOutsidePacket.load(std::memory_order_relaxed),
+                         fill2.framesMissedFinality.load(std::memory_order_relaxed));
+            }
             if (ivars->runtime.motuSphActive.load(std::memory_order_relaxed)) {
                 ASFW::Audio::DriverKit::LogMotuSphSummary(*ivars);
             }

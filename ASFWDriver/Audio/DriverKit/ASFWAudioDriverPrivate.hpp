@@ -295,6 +295,12 @@ struct AudioDriverRuntimeState {
     ASFW::Protocols::Audio::DICE::DiceTxStreamEngine txStreamEngineSecondary;
     DextTxSlotProvider txSlotProviderSecondary;
     std::atomic<bool> txSecondaryActive{false};
+    // Secondary slots prepared, and slots it failed to prepare (best-effort:
+    // the master never waits for it). A failed slot leaves a gap the device
+    // sees as a DBC discontinuity. Last failure is a TxSlotPrepareResult.
+    std::atomic<uint64_t> txSecondaryPrepared{0};
+    std::atomic<uint64_t> txSecondaryFailed{0};
+    std::atomic<uint8_t> txSecondaryLastFailure{0};
 
     ASFW::Encoding::Motu::MotuPayloadWriter motuPayloadWriter;
     ASFW::Audio::Wire::MotuTxTimingStamper motuTxTimingStamper;

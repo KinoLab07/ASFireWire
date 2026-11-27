@@ -728,6 +728,9 @@ kern_return_t ASFWAudioDevice::StartOrJoinWire(IOUserAudioStartStopFlags in_flag
             }
             ivars.runtime.txStreamEngineSecondary.BindSlotProvider(&ivars.runtime.txSlotProviderSecondary);
             ivars.runtime.txStreamEngineSecondary.ResetForStart(0, 0);
+            ivars.runtime.txSecondaryPrepared.store(0, std::memory_order_relaxed);
+            ivars.runtime.txSecondaryFailed.store(0, std::memory_order_relaxed);
+            ivars.runtime.txSecondaryLastFailure.store(0, std::memory_order_relaxed);
             ivars.runtime.txSecondaryActive = true;
 
             ASFW_LOG(Audio,
