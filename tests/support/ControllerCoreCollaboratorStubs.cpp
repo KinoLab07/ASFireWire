@@ -54,6 +54,14 @@ DeviceRecord DeviceRegistry::UpsertFromROM(const ConfigROM&, const LinkPolicy&) 
     ASFW_UNEXPECTED_CALL();
     return {};
 }
+DeviceRecord DeviceRegistry::UpsertFromROM(const ConfigROM&, const LinkPolicy&, Guid64) {
+    ASFW_UNEXPECTED_CALL();
+    return {};
+}
+bool DeviceRegistry::HasKnownNonUniqueGuid(const ConfigROM&) {
+    ASFW_UNEXPECTED_CALL();
+    return false;
+}
 void DeviceRegistry::MarkDuplicateGuid(Generation, Guid64, uint8_t) { ASFW_UNEXPECTED_CALL(); }
 void DeviceRegistry::RetireDevice(Guid64) { ASFW_UNEXPECTED_CALL(); }
 void DeviceRegistry::InvalidateLiveMappingsForBusReset() { ASFW_UNEXPECTED_CALL(); }

@@ -291,6 +291,27 @@ struct HostFixture {
         ASFW::Discovery::LinkPolicy link{};
         (void)registry.UpsertFromROM(rom, link);
     }
+
+    // The same unit filed under a key derived from its factory GUID, as
+    // discovery does for the farther units of a shared GUID (issue #280).
+    void SeedSecondaryUnit(uint64_t observedGuid, uint64_t registryKey) {
+        SeedDiceDevice(observedGuid);
+        ConfigROM rom{};
+        rom.gen = Generation{1};
+        rom.nodeId = 3;
+        rom.bib.guid = observedGuid;
+        rom.bib.maxRec = 8;
+        rom.rootDirMinimal = {
+            RomEntry{.key = CfgKey::VendorId, .value = ASFW::DeviceProfiles::Audio::kFocusriteVendorId},
+            RomEntry{.key = CfgKey::ModelId, .value = ASFW::DeviceProfiles::Audio::kSPro24DspModelId},
+        };
+        ASFW::Discovery::UnitDirectory unit{};
+        unit.offsetQuadlets = 5;
+        unit.unitSpecId = ASFW::DeviceProfiles::Audio::kFocusriteVendorId;
+        unit.unitSwVersion = 0x000001;
+        rom.unitDirectories.push_back(unit);
+        (void)registry.UpsertFromROM(rom, ASFW::Discovery::LinkPolicy{}, registryKey);
+    }
 };
 
 constexpr uint64_t kGuid = 0x00130e0400000001ULL;
@@ -382,6 +403,24 @@ TEST(AudioDeviceHostTests, DeviceWithoutInstalledAdapterIsRefusedForNoAdapter) {
     bare.RefreshPublication(kGuid);
     EXPECT_EQ(bare.OutcomeCount(HostEvent::Publish, HostOutcome::RefusedNoAdapter), 1U);
     EXPECT_EQ(f.adapter.describeCalls, 0);
+}
+
+// Publishing the farther unit of a shared factory GUID would start a second
+// ASFWAudioDriver that disturbs the stream the nearer unit owns.
+TEST(AudioDeviceHostTests, SecondaryUnitOfASharedGuidIsNotPublished) {
+    HostFixture f;
+    const uint64_t derivedKey = kGuid ^ 1ULL;
+    f.SeedSecondaryUnit(kGuid, derivedKey);
+
+    f.host.RefreshPublication(derivedKey);
+    EXPECT_EQ(f.host.OutcomeCount(HostEvent::Publish, HostOutcome::RefusedSecondaryUnit), 1U);
+    EXPECT_EQ(f.adapter.describeCalls, 0);
+    EXPECT_TRUE(NoEndpointConfig(f.runtime, derivedKey));
+
+    // The nearer unit, keyed by the factory GUID itself, goes on as before.
+    f.host.RefreshPublication(kGuid);
+    EXPECT_EQ(f.host.OutcomeCount(HostEvent::Publish, HostOutcome::RefusedSecondaryUnit), 1U);
+    EXPECT_EQ(f.adapter.describeCalls, 1);
 }
 
 TEST(AudioDeviceHostTests, DescribeRefusalPublishesNothingAndWritesNoConfig) {

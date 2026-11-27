@@ -248,6 +248,14 @@ bool AudioCoordinator::ServedByHost(uint64_t guid) const noexcept {
     return kind.has_value();
 }
 
+bool AudioCoordinator::TransportOwnedByOther(uint64_t guid) const noexcept {
+    if (!lock_) return false;
+    IOLockLock(lock_);
+    const bool owned = activeGuid_ != 0 && activeGuid_ != guid;
+    IOLockUnlock(lock_);
+    return owned;
+}
+
 IOReturn AudioCoordinator::StartStreaming(uint64_t guid, AudioClockConfig clock) noexcept {
     if (publisher_.IsGeometryChangeBlocked(guid)) return kIOReturnNotReady;
     if (guid == 0) return kIOReturnBadArgument;

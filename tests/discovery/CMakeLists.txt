@@ -126,3 +126,10 @@ add_discovery_test(DeviceManagerIdentityReplacementTests
     "${ASFW_DRIVER_DIR}/Discovery/FWDevice.cpp"
     "${ASFW_DRIVER_DIR}/Discovery/FWUnit.cpp"
 )
+
+# Units of a product with a non-serialised factory GUID (Avid Mbox Pro, issue
+# #280) are keyed apart by bus position; any other shared GUID stays quarantined.
+add_discovery_test(DuplicateGuidResolutionTests
+    DuplicateGuidResolutionTests.cpp
+    "${ASFW_DRIVER_DIR}/Discovery/DeviceRegistry.cpp"
+)

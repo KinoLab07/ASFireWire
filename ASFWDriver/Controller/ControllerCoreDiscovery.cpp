@@ -3,7 +3,9 @@
 #include <DriverKit/IOLib.h>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "../Audio/Core/AudioRuntimeRegistry.hpp"
 #include "../Async/DMAMemoryImpl.hpp"
@@ -34,6 +36,7 @@
 #include "../Discovery/DiscoveryConvergence.hpp"
 #include "../Discovery/DeviceManager.hpp"
 #include "../Discovery/DeviceRegistry.hpp"
+#include "../Discovery/DuplicateGuidResolution.hpp"
 #include "../Discovery/SpeedPolicy.hpp"
 #include "../Hardware/HardwareInterface.hpp"
 #include "../Hardware/IEEE1394.hpp"
@@ -544,6 +547,44 @@ void ControllerCore::OnDiscoveryScanComplete(Discovery::Generation gen,
         }
     }
 
+    // A shared GUID normally quarantines every unit that carries it. Products
+    // the catalog marks KnownNonUnique are keyed apart by bus position instead
+    // (DuplicateGuidResolution.hpp); anything else stays quarantined.
+    std::unordered_map<size_t, Discovery::Guid64> registryKeyByRomIndex;
+    if (!duplicateGuids.empty()) {
+        const auto topologyForKeys = deps_.topology ? deps_.topology->LatestSnapshot()
+                                                    : std::nullopt;
+        for (const uint64_t guid : duplicateGuids) {
+            std::vector<size_t> romIndices;
+            std::vector<Discovery::DuplicateGuidMember> members;
+            for (size_t i = 0; i < roms.size(); ++i) {
+                if (roms[i].bib.guid != guid) {
+                    continue;
+                }
+                const auto nodeId = ASFW::Discovery::TryOperationalNodeId(roms[i].nodeId);
+                romIndices.push_back(i);
+                members.push_back(Discovery::DuplicateGuidMember{
+                    .nodeId = nodeId.value_or(kInvalidPhysicalId),
+                    .knownNonUnique =
+                        nodeId.has_value() &&
+                        Discovery::DeviceRegistry::HasKnownNonUniqueGuid(roms[i]),
+                });
+            }
+            const auto keys = Discovery::DisambiguateDuplicateGuid(
+                guid, members, topologyForKeys ? &*topologyForKeys : nullptr, seenGuids);
+            if (!keys.has_value()) {
+                continue;
+            }
+            for (size_t m = 0; m < romIndices.size(); ++m) {
+                registryKeyByRomIndex[romIndices[m]] = (*keys)[m];
+                ASFW_LOG(Discovery,
+                         "[DuplicateGuid] GUID=0x%016llx gen=%u node=%u keyed by bus "
+                         "position as 0x%016llx",
+                         guid, gen.value, members[m].nodeId, (*keys)[m]);
+            }
+        }
+    }
+
     // Resolve isochronous speed bounded by the verified operational link speed.
     //
     // History & Rationale:
@@ -576,7 +617,8 @@ void ControllerCore::OnDiscoveryScanComplete(Discovery::Generation gen,
     const auto topologyForSpeed = deps_.topology ? deps_.topology->LatestSnapshot()
                                                  : std::nullopt;
 
-    for (const auto& rom : roms) {
+    for (size_t romIndex = 0; romIndex < roms.size(); ++romIndex) {
+        const auto& rom = roms[romIndex];
         const auto nodeId = ASFW::Discovery::TryOperationalNodeId(rom.nodeId);
         if (!nodeId.has_value()) {
             ASFW_LOG(Discovery, "Skipping ROM with invalid nodeId=%u gen=%u during discovery",
@@ -593,7 +635,8 @@ void ControllerCore::OnDiscoveryScanComplete(Discovery::Generation gen,
             continue;
         }
 
-        if (duplicateGuids.contains(rom.bib.guid)) {
+        const auto registryKey = registryKeyByRomIndex.find(romIndex);
+        if (duplicateGuids.contains(rom.bib.guid) && registryKey == registryKeyByRomIndex.end()) {
             ASFW_LOG(Discovery,
                      "Skipping duplicate GUID=0x%016llx gen=%u node=%u during discovery",
                      rom.bib.guid,
@@ -609,7 +652,10 @@ void ControllerCore::OnDiscoveryScanComplete(Discovery::Generation gen,
         policy.isochToNode = ResolveIsochSpeed(topologyForSpeed, *nodeId, policy.localToNode);
 
         auto& bus = this->Bus();
-        auto deviceRecord = deps_.deviceRegistry->UpsertFromROM(rom, policy);
+        auto deviceRecord = (registryKey != registryKeyByRomIndex.end())
+                                ? deps_.deviceRegistry->UpsertFromROM(rom, policy,
+                                                                      registryKey->second)
+                                : deps_.deviceRegistry->UpsertFromROM(rom, policy);
         discoveredGuids.insert(deviceRecord.guid);
 
         // One per-device decision record, before any protocol can probe registers.

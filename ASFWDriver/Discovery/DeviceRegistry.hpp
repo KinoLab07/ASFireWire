@@ -26,6 +26,17 @@ public:
     // (Audio::AudioRuntimeRegistry), triggered from the controller discovery path.
     [[nodiscard]] DeviceRecord UpsertFromROM(const ConfigROM& rom, const LinkPolicy& link);
 
+    // Same, but filed under `registryKey` instead of the GUID the ROM carries.
+    // Only for units the catalog marks GuidReliability::KnownNonUnique, keyed
+    // apart by bus position (see DuplicateGuidResolution.hpp). The identity
+    // evidence keeps the GUID as read.
+    [[nodiscard]] DeviceRecord UpsertFromROM(const ConfigROM& rom, const LinkPolicy& link,
+                                             Guid64 registryKey);
+
+    // True when the catalog row this ROM resolves to says its GUID is known
+    // not to be unique (every unit of the product carries the same one).
+    [[nodiscard]] static bool HasKnownNonUniqueGuid(const ConfigROM& rom);
+
     // Mark device as discovered (seen in Self-ID, before ROM fetch)
     void MarkDiscovered(Generation gen, uint8_t nodeId);
 

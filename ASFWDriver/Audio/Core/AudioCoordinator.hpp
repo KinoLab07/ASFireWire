@@ -82,6 +82,10 @@ public:
     void HandleBusReset() noexcept;
 
     [[nodiscard]] IOReturn StartStreaming(uint64_t guid, AudioClockConfig clock = {}) noexcept;
+    // True while a different GUID owns the isoch transport. The shared TX
+    // queue in IsochService is single-owner until ASFW-MULTIDEVICE: a second
+    // endpoint must not allocate or free it while the first one streams.
+    [[nodiscard]] bool TransportOwnedByOther(uint64_t guid) const noexcept;
     [[nodiscard]] IOReturn StopStreaming(uint64_t guid) noexcept;
     [[nodiscard]] IOReturn RequestClockConfig(
         uint64_t guid,

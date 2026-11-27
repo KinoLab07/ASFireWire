@@ -146,9 +146,22 @@ DeviceRegistry::~DeviceRegistry() {
     }
 }
 
+bool DeviceRegistry::HasKnownNonUniqueGuid(const ConfigROM& rom) {
+    DeviceRecord probe{};
+    PopulateDeviceIdentity(probe, rom);
+    const auto plan = DeviceProfiles::Audio::AudioDeviceCatalog::Resolve(probe);
+    return plan.has_value() &&
+           plan->guidReliability == DeviceProfiles::Audio::GuidReliability::KnownNonUnique;
+}
+
 DeviceRecord DeviceRegistry::UpsertFromROM(const ConfigROM& rom, const LinkPolicy& link) {
+    return UpsertFromROM(rom, link, rom.bib.guid);
+}
+
+DeviceRecord DeviceRegistry::UpsertFromROM(const ConfigROM& rom, const LinkPolicy& link,
+                                           Guid64 registryKey) {
     IOLockLock(lock_);
-    const Guid64 guid = rom.bib.guid;
+    const Guid64 guid = registryKey;
     const auto operationalNodeId = TryOperationalNodeId(rom.nodeId);
 
     auto [it, inserted] = devicesByGuid_.try_emplace(guid);

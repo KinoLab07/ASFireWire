@@ -88,6 +88,7 @@ const char* ToString(HostOutcome outcome) noexcept {
         case HostOutcome::RefusedNoAdapter: return "RefusedNoAdapter";
         case HostOutcome::RefusedDescribe: return "RefusedDescribe";
         case HostOutcome::RefusedGeometryChanged: return "RefusedGeometryChanged";
+        case HostOutcome::RefusedSecondaryUnit: return "RefusedSecondaryUnit";
         case HostOutcome::KeptCommittedFormation: return "KeptCommittedFormation";
         case HostOutcome::Queued: return "Queued";
         case HostOutcome::Deduped: return "Deduped";
@@ -286,6 +287,16 @@ void AudioDeviceHost::RefreshPublication(uint64_t guid) noexcept {
     if (!record) {
         Record(guid, kNoFamily, HostEvent::Publish, HostOutcome::RefusedNoPolicy, kIOReturnNotFound,
                0, "reason=no-registry-record");
+        return;
+    }
+    // A derived registry key means this unit shares its factory GUID with a
+    // nearer one. Publishing it starts an ASFWAudioDriver whose StartIO binds
+    // transport-wide state before StartStreaming can refuse it as busy, and
+    // that breaks the stream the nearer unit is running. Keep it unpublished
+    // until more than one device can own the isoch transport.
+    if (record->guid != record->identity.observedGuid && record->identity.observedGuid != 0) {
+        Record(guid, kNoFamily, HostEvent::Publish, HostOutcome::RefusedSecondaryUnit,
+               kIOReturnBusy, 0, "reason=shared-factory-guid-secondary-unit");
         return;
     }
     const auto* policy = DeviceProfiles::Audio::CurrentAudioPolicy(*record);

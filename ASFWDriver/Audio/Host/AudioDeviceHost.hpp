@@ -74,6 +74,10 @@ enum class HostOutcome : uint8_t {
     RefusedNoAdapter,
     RefusedDescribe,
     RefusedGeometryChanged,
+    // A unit keyed apart from a shared factory GUID (DuplicateGuidResolution):
+    // only the nearest one is published until more than one device can own
+    // the isoch transport (ASFW-MULTIDEVICE).
+    RefusedSecondaryUnit,
     KeptCommittedFormation,
     // Rebind / RuntimeFault
     Queued,

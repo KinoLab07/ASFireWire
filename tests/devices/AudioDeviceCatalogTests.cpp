@@ -546,6 +546,8 @@ TEST(AudioDeviceCatalog, Digi00xAndMboxProDoNotClaimEachOther) {
     ASSERT_TRUE(plan.has_value());
     ASSERT_EQ(plan->candidates.size(), 1U);
     EXPECT_EQ(plan->candidates[0], DeviceDefinitionId::AvidMboxPro);
+    // Every unit leaves the factory with the same GUID (issue #280).
+    EXPECT_EQ(plan->guidReliability, GuidReliability::KnownNonUnique);
 }
 
 TEST(AudioDeviceCatalog, TableBackedEightPreGetsItsOwnAllocatorProfile) {

@@ -876,6 +876,20 @@ kern_return_t IMPL(ASFWAudioNub, AllocateTxIsochResources)
         return kIOReturnNotReady;
     }
 
+    // IsochService holds one TX queue. Reallocating it for a second endpoint
+    // while another GUID streams swaps the queue under the running producer:
+    // its IT then reads slots nobody commits ("IT FATAL: slot 0 not
+    // committed") on the next restart. Refuse before touching it; the
+    // caller's StartStreaming would be refused as busy anyway.
+    if (auto* coordinator = GetAudioCoordinator(ivars);
+        coordinator && coordinator->TransportOwnedByOther(ivars->guid)) {
+        ASFW_LOG(Audio,
+                 "ASFWAudioNub: AllocateTxIsochResources refused, transport owned by another "
+                 "device GUID=0x%016llx",
+                 ivars->guid);
+        return kIOReturnBusy;
+    }
+
     // Delegate allocation to the core IsochService
     return ctx->isoch.AllocateTxIsochResources(
         streamIndex, numSlots, maxPacketBytes, interruptInterval,
@@ -892,6 +906,17 @@ kern_return_t IMPL(ASFWAudioNub, FreeTxIsochResources)
     auto* ctx = parent ? static_cast<ServiceContext*>(parent->GetServiceContext()) : nullptr;
     if (!ctx) {
         return kIOReturnNotReady;
+    }
+
+    // Same single-owner rule as AllocateTxIsochResources: never free the
+    // queue another GUID is streaming from.
+    if (auto* coordinator = GetAudioCoordinator(ivars);
+        coordinator && coordinator->TransportOwnedByOther(ivars->guid)) {
+        ASFW_LOG(Audio,
+                 "ASFWAudioNub: FreeTxIsochResources skipped, transport owned by another "
+                 "device GUID=0x%016llx",
+                 ivars->guid);
+        return kIOReturnSuccess;
     }
 
     return ctx->isoch.FreeTxIsochResources();

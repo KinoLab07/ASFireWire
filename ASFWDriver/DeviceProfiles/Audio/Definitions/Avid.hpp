@@ -74,14 +74,26 @@ constexpr AudioDeviceDefinition Digi00xDefinition(
 // 0x000001, so the generic TA 61883 classifier cannot place it: the catalog
 // entry is what makes it a DICE device. Stream geometry is not stated here --
 // the device advertises its layout through EAP and the family provider reads it.
+//
+// The GUID is not serialised: two units read on 2026-11-27 carried the same
+// Config ROM bit for bit, GUID 0x00A07E0401000000 (issue #280). The DICE
+// nickname cannot tell them apart either: it reads "Mbox Pro" and a written
+// one does not survive a power cycle.
+constexpr AudioDeviceDefinition MboxProDefinition() {
+    auto definition = Definition(DeviceDefinitionId::AvidMboxPro, kAvidVendorId,
+                                 kMboxProModelId, AudioFamilyProviderId::DICE,
+                                 ProbePolicyId::DiceTcat, ProfileBuilderId::AvidMboxPro,
+                                 ProtocolImplementationId::DiceTcat,
+                                 SupportDisposition::Supported, kAvidVendorName,
+                                 kMboxProModelName, std::nullopt, BootloaderCuePolicy::None,
+                                 kDiceTraits);
+    definition.guidReliability = GuidReliability::KnownNonUnique;
+    definition.persistentKeyRecipe = PersistentKeyRecipeId::None;
+    return definition;
+}
+
 inline constexpr std::array kAvidDefinitions{
-    Definition(DeviceDefinitionId::AvidMboxPro, kAvidVendorId, kMboxProModelId,
-               AudioFamilyProviderId::DICE, ProbePolicyId::DiceTcat,
-               ProfileBuilderId::AvidMboxPro,
-               ProtocolImplementationId::DiceTcat,
-               SupportDisposition::Supported, kAvidVendorName,
-               kMboxProModelName, std::nullopt, BootloaderCuePolicy::None,
-               kDiceTraits),
+    MboxProDefinition(),
     Digi00xDefinition(DeviceDefinitionId::Digi00xConsole, kDigi00xConsoleModelId,
                       kDigi00xConsoleModelName, kDigi00xConsoleNames),
     Digi00xDefinition(DeviceDefinitionId::Digi00xRack, kDigi00xRackModelId,
