@@ -102,6 +102,7 @@ public:
         Log("apply_clock");
         return DuplexClockApplyResult{.generation = Generation{1}, .appliedClock = clock, .runtimeCaps = caps_};
     }
+    IOReturn FollowReceivedStreamClock() override { return Log("follow_clock"); }
     IOReturn DisconnectPlayback() override { return Log("disconnect_playback"); }
     IOReturn DisconnectCapture() override { return Log("disconnect_capture"); }
     IOReturn BreakConnections() override { return Log("break"); }

@@ -129,6 +129,19 @@ public:
     }
 
 
+    /// Make the device take its sample clock from the stream it receives
+    /// (DICE: CLOCK_SELECT source ARX1) instead of its internal oscillator,
+    /// while that stream runs. Used by composite devices (issue #280): the
+    /// secondary unit follows the stream the host times from the primary, so
+    /// both units share one clock without a word-clock cable. A device that
+    /// cannot, or does not lock, keeps its clock and reports the failure.
+    virtual IOReturn FollowReceivedStreamClock() { return kIOReturnUnsupported; }
+    /// Undo FollowReceivedStreamClock: back to the internal oscillator, at the
+    /// current rate. Called before the device is reconfigured, because a unit
+    /// left on ARX1 cannot lock until a stream runs, and clock writes keep the
+    /// source they find.
+    virtual IOReturn UseInternalClock() { return kIOReturnUnsupported; }
+
     /// The protocol's streaming driver, for the audio session. Null: the device
     /// does not stream.
     virtual FamilyDriver* AsFamilyDriver() noexcept { return nullptr; }

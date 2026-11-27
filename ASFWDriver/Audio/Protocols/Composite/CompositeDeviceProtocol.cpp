@@ -188,8 +188,10 @@ std::expected<DuplexPrepareResult, IOReturn> CompositeDeviceProtocol::Configure(
     if (!primary) {
         return std::unexpected(primary.error());
     }
-    // Same clock request for the secondary. Until the units share a word
-    // clock, each runs on its own internal clock at the requested rate.
+    // The secondary may still follow the previous run's stream (ARX1), which
+    // no longer exists: put it back on its internal clock before configuring.
+    // Confirm moves it onto the stream again once both streams run.
+    (void)secondary_->UseInternalClock();
     const auto secondary = secondaryFamily_->Configure(SecondaryChannels(channels, counts), clock);
     if (!secondary) {
         ASFW_LOG_ERROR(Audio, "[Composite] secondary 0x%016llx Configure failed kr=0x%08x",
@@ -299,6 +301,13 @@ std::expected<DuplexConfirmResult, IOReturn> CompositeDeviceProtocol::Confirm() 
                        secondaryGuid_, secondary.error());
         return std::unexpected(secondary.error());
     }
+    // Clock sharing over FireWire (secondary on ARX1) is NOT enabled yet.
+    // Hardware, 2026-11-27: switching the running secondary to ARX1 by hand
+    // locked (STATUS 0x201, EXT 0x40) and kept playing; doing it here, right
+    // after Confirm, read a stale lock bit at 0 ms, the unit then lost lock
+    // (0x200) and its receiver stopped seeing the stream (EXT 0x00) even
+    // after returning to the internal clock, until a reboot.
+    // FollowReceivedStreamClock() stays for that investigation.
     DuplexConfirmResult joined = *primary;
     joined.channels = JoinChannels(primary->channels, secondary->channels);
     joined.runtimeCaps = MergedOrPrimary(primary->runtimeCaps, secondary->runtimeCaps);
@@ -316,6 +325,7 @@ CompositeDeviceProtocol::ApplyClockIdle(const AudioClockConfig& clock) {
     if (!primary) {
         return primary;
     }
+    (void)secondary_->UseInternalClock();
     const auto secondary = secondaryFamily_->ApplyClockIdle(clock);
     if (!secondary) {
         ASFW_LOG_ERROR(Audio, "[Composite] secondary 0x%016llx ApplyClockIdle failed kr=0x%08x",
@@ -352,6 +362,9 @@ IOReturn CompositeDeviceProtocol::BreakConnections() {
 
 IOReturn CompositeDeviceProtocol::Stop() {
     const IOReturn secondary = secondaryFamily_->Stop();
+    // With no stream to follow, ARX1 would leave the unit unlocked until the
+    // next start; standalone use needs its own clock.
+    (void)secondary_->UseInternalClock();
     const IOReturn primary = primaryFamily_->Stop();
     return primary != kIOReturnSuccess ? primary : secondary;
 }

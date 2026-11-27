@@ -153,6 +153,8 @@ public:
     void SetTeardownCancelToken(const std::atomic<bool>* cancel) noexcept override;
 
     IOReturn StopDuplex() override;
+    IOReturn FollowReceivedStreamClock() override;
+    IOReturn UseInternalClock() override;
 
     // FamilyDriver. The stages run DiceFamilyDriver synchronously; geometry and
     // health await the same asynchronous reads the Default-queue publication

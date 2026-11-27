@@ -733,6 +733,85 @@ void DICETcatProtocol::RewriteFrontPanelLed() {
     ASFW_LOG(DICE, "Front-panel LED rewritten (value=0x%08x)", *value);
 }
 
+// --- Clock from the received stream (composite devices, #280) ------------------
+//
+// The secondary unit of a composite receives a stream the host times from the
+// primary. Selecting ARX1 makes its sample clock follow that stream, so both
+// units run on one clock over FireWire alone. Measured on an Avid Mbox Pro on
+// 2026-11-27: CLOCK_CAPABILITIES advertises source 8 although the firmware
+// names it "Unused", and with the stream running the unit reports
+// STATUS=0x201 (locked, 48 kHz) on ARX1 and keeps playing. Without a running
+// stream it never locks (STATUS=0x200), so this is called after Confirm, and
+// a unit that does not lock goes back to the clock it had. The next Configure
+// writes the internal source again.
+IOReturn DICETcatProtocol::FollowReceivedStreamClock() {
+    const auto sections = deviceIo_.ReadGeneralSections();
+    if (!sections) {
+        return sections.error();
+    }
+    const uint32_t global = sections->global.offset;
+    const auto caps = deviceIo_.ReadQuad(global + GlobalOffset::kClockCaps);
+    const auto select = deviceIo_.ReadQuad(global + GlobalOffset::kClockSelect);
+    if (!caps || !select) {
+        return kIOReturnNotReadable;
+    }
+    constexpr uint32_t kArx1 = static_cast<uint32_t>(ClockSource::ARX1);
+    if (((*caps >> (16U + kArx1)) & 1U) == 0) {
+        ASFW_LOG(DICE, "[ClockFollow] ARX1 not offered (caps=0x%08x); keeping clock 0x%08x",
+                 *caps, *select);
+        return kIOReturnUnsupported;
+    }
+    const uint32_t previous = *select;
+    const uint32_t wanted = (previous & ~ClockSelect::kSourceMask) | kArx1;
+    if (wanted != previous && !deviceIo_.WriteQuad(global + GlobalOffset::kClockSelect, wanted)) {
+        return kIOReturnNotWritable;
+    }
+    // Lock takes a few packets; give it up to 500 ms.
+    for (uint32_t waited = 0; waited <= 500; waited += 10) {
+        const auto status = deviceIo_.ReadQuad(global + GlobalOffset::kStatus);
+        if (status && (*status & 1U) != 0) {
+            ASFW_LOG(DICE, "[ClockFollow] following the received stream (ARX1) status=0x%08x after %u ms",
+                     *status, waited);
+            return kIOReturnSuccess;
+        }
+        IOSleep(10);
+    }
+    (void)deviceIo_.WriteQuad(global + GlobalOffset::kClockSelect, previous);
+    ASFW_LOG(DICE, "[ClockFollow] ARX1 did not lock in 500 ms; restored clock 0x%08x", previous);
+    return kIOReturnTimeout;
+}
+
+IOReturn DICETcatProtocol::UseInternalClock() {
+    const auto sections = deviceIo_.ReadGeneralSections();
+    if (!sections) {
+        return sections.error();
+    }
+    const uint32_t global = sections->global.offset;
+    const auto select = deviceIo_.ReadQuad(global + GlobalOffset::kClockSelect);
+    if (!select) {
+        return select.error();
+    }
+    constexpr uint32_t kInternal = static_cast<uint32_t>(ClockSource::Internal);
+    if ((*select & ClockSelect::kSourceMask) == kInternal) {
+        return kIOReturnSuccess;
+    }
+    const uint32_t wanted = (*select & ~ClockSelect::kSourceMask) | kInternal;
+    if (!deviceIo_.WriteQuad(global + GlobalOffset::kClockSelect, wanted)) {
+        return kIOReturnNotWritable;
+    }
+    for (uint32_t waited = 0; waited <= 500; waited += 10) {
+        const auto status = deviceIo_.ReadQuad(global + GlobalOffset::kStatus);
+        if (status && (*status & 1U) != 0) {
+            ASFW_LOG(DICE, "[ClockFollow] back on the internal clock (0x%08x) after %u ms",
+                     wanted, waited);
+            return kIOReturnSuccess;
+        }
+        IOSleep(10);
+    }
+    ASFW_LOG(DICE, "[ClockFollow] internal clock 0x%08x written, no lock within 500 ms", wanted);
+    return kIOReturnTimeout;
+}
+
 void DICETcatProtocol::BeforeClockSelectWrite(DiceDeviceIo& io) noexcept {
     if (runtimePolicy_.clockChangeObserver != nullptr) {
         runtimePolicy_.clockChangeObserver->BeforeClockSelectWrite(io);
