@@ -78,7 +78,7 @@ DiceProfile gFocusriteProfile{{.name = "Focusrite Saffire (DICE)",
                                .outputLatency1x = 52}};
 DiceProfile gFocusritePro40Profile{{.name = "Focusrite Saffire Pro 40"}};
 DiceProfile gMidasVeniceProfile{{.name = "Midas Venice F (DICE)", .rangeMembers = kVeniceMembers}};
-DiceProfile gAvidMboxProProfile{{.name = "Avid Mbox Pro (DICE)"}};
+DiceProfile gAvidMboxProProfile{{.name = "Avid Mbox Pro (DICE)", .compositeName = "Mbox Pro x2"}};
 DiceProfile gPreSonusStudioLiveProfile{{.name = "PreSonus StudioLive 16.0.2 (DICE)"}};
 DiceProfile gPreSonusStudioLive2442Profile{{.name = "PreSonus StudioLive 24.4.2 (DICE)"}};
 DiceProfile gPreSonusFireStudioProjectProfile{{.name = "PreSonus FireStudio Project (DICE)"}};

@@ -32,6 +32,9 @@ struct DiceProfileSpec {
     const char* name{nullptr};
     // Names for members of a range that share one identity.
     std::span<const DiceRangeMember> rangeMembers{};
+    // Name for two daisy-chained units streamed as one device (Composite);
+    // null appends " x2" to `name`.
+    const char* compositeName{nullptr};
     bool initializeNonAudioSlots{true};
     // Capture safety offset in packets; the vendor ladder's 16 unless measured.
     uint32_t captureSafetyPackets{TimingLadder::kRxDelayPackets};
@@ -48,6 +51,7 @@ public:
     explicit constexpr DiceProfile(DiceProfileSpec spec) noexcept : spec_(spec) {}
 
     [[nodiscard]] const char* Name() const noexcept override { return spec_.name; }
+    [[nodiscard]] const char* CompositeName() const noexcept { return spec_.compositeName; }
     [[nodiscard]] const char* NameForGeometry(uint32_t hostInputPcmChannels,
                                               uint32_t hostOutputPcmChannels) const noexcept override;
     [[nodiscard]] DiceDeviceQuirks Quirks() const noexcept override;

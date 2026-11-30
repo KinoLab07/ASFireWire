@@ -9,6 +9,7 @@
 
 #include "../Model/RateConfiguration.hpp"
 #include "../Protocols/Backends/DiceRuntimeDeviceConfig.hpp"
+#include "../Protocols/Composite/CompositeDeviceProtocol.hpp"
 #include "../Protocols/DICE/Core/DICETypes.hpp"
 #include "../Protocols/DICE/Core/DiceNotificationRouter.hpp"
 #include "../Protocols/DICE/Core/DiceRateFormats.hpp"
@@ -346,6 +347,16 @@ void PublishStreams(const ResolvedDirectionGeometry& direction,
                      dev.inputChannelCount, dev.outputChannelCount, guid);
             dev.deviceName = resolvedName;
         }
+    }
+
+    // Two chained units published as one device (issue #280).
+    if (std::string_view(protocol.GetName()) == Composite::kProtocolName) {
+        const std::string name = profile.CompositeName() != nullptr
+                                     ? std::string(profile.CompositeName())
+                                     : dev.deviceName + " x2";
+        ASFW_LOG(Audio, "DiceAudioBackend::EnsureNubForGuid: composite named '%{public}s' (GUID=0x%016llx)",
+                 name.c_str(), guid);
+        dev.deviceName = name;
     }
 
     // The device's per-channel labels. Host input == device TX, host output ==

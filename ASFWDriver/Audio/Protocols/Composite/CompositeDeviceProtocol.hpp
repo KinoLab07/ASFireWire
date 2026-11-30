@@ -34,6 +34,9 @@
 
 namespace ASFW::Audio::Composite {
 
+/// GetName() of the composite: how publication tells it from a single unit.
+inline constexpr const char* kProtocolName = "Composite";
+
 class CompositeDeviceProtocol final : public IDeviceProtocol, public FamilyDriver {
 public:
     /// Both protocols must expose a FamilyDriver; Create returns null otherwise.
@@ -53,7 +56,7 @@ public:
     // ---- IDeviceProtocol ----
     IOReturn Initialize() override { return kIOReturnSuccess; }  // units are owned elsewhere
     IOReturn Shutdown() override { return kIOReturnSuccess; }
-    const char* GetName() const override { return "Composite"; }
+    const char* GetName() const override { return kProtocolName; }
     bool HasDsp() const override { return primary_->HasDsp(); }
     bool HasMixer() const override { return primary_->HasMixer(); }
     bool GetRuntimeAudioStreamCaps(AudioStreamRuntimeCaps& outCaps) const override;
