@@ -301,6 +301,14 @@ struct AudioDriverRuntimeState {
     std::atomic<uint64_t> txSecondaryPrepared{0};
     std::atomic<uint64_t> txSecondaryFailed{0};
     std::atomic<uint8_t> txSecondaryLastFailure{0};
+    // Startup packet capture of the secondary queue (composite devices, #280).
+    uint32_t txSecondaryDiagCursor{0};
+    // Cycles by which the secondary IT context transmits each packet index
+    // after the master (they are started one after the other). Measured from
+    // the first completed packet of each queue; kSecondaryCycleDeltaUnknown
+    // until both have completed one.
+    static constexpr int32_t kSecondaryCycleDeltaUnknown = INT32_MIN;
+    int32_t txSecondaryCycleDelta{kSecondaryCycleDeltaUnknown};
 
     ASFW::Encoding::Motu::MotuPayloadWriter motuPayloadWriter;
     ASFW::Audio::Wire::MotuTxTimingStamper motuTxTimingStamper;

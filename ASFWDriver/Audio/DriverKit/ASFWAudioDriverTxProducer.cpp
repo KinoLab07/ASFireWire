@@ -721,9 +721,51 @@ uint32_t PrepareTransmitSlots(ASFWAudioDriver_IVars& ivars,
         // disposition), differing only in payload (channels 17–32). Best-effort:
         // a secondary hiccup must never stall the master (channels 1–16).
         if (ivars.runtime.txSecondaryActive) {
+            // The secondary IT context is started after the master, so it
+            // transmits packet N some cycles later. A shadowed SYT was computed
+            // for the master's cycle; on a packet sent k cycles later its
+            // presentation lead shrinks by k cycles. Measured on two Mbox Pro
+            // (#280): lead ~2.9 cycles, start offset 4-5 cycles on the starts
+            // where the secondary never locked -- every packet arrived after
+            // its own presentation time. Shift the SYT by the measured offset.
+            auto secondaryTiming = timing;
+            constexpr int32_t kUnknown =
+                ::AudioDriverRuntimeState::kSecondaryCycleDeltaUnknown;
+            if (ivars.runtime.txSecondaryCycleDelta == kUnknown) {
+                const auto* q1 = ivars.runtime.txSlotProvider.queueControl;
+                const auto* q2 = ivars.runtime.txSlotProviderSecondary.queueControl;
+                if (q1 && q2 &&
+                    q1->diagnosticPacketCount.load(std::memory_order_acquire) >= 1 &&
+                    q2->diagnosticPacketCount.load(std::memory_order_acquire) >= 1 &&
+                    q1->diagnosticPackets[0].packetIndex == 0 &&
+                    q2->diagnosticPackets[0].packetIndex == 0) {
+                    const int32_t c1 = static_cast<int32_t>(
+                        (q1->diagnosticPackets[0].cycleTimestamp >> 12) & 0x1FFFU);
+                    const int32_t c2 = static_cast<int32_t>(
+                        (q2->diagnosticPackets[0].cycleTimestamp >> 12) & 0x1FFFU);
+                    int32_t delta = (c2 - c1 + 8000) % 8000;
+                    if (delta > 4000) delta -= 8000;
+                    ivars.runtime.txSecondaryCycleDelta = delta;
+                    ASFW_LOG(DirectAudio,
+                             "[TxSecondary] secondary context transmits %d cycle(s) after the "
+                             "master (pkt0 cycles %d / %d); shifting its SYT by that",
+                             delta, c1, c2);
+                }
+            }
+            const int32_t shift = ivars.runtime.txSecondaryCycleDelta == kUnknown
+                                      ? 0
+                                      : ivars.runtime.txSecondaryCycleDelta;
+            if (shift != 0 && secondaryTiming.nextDataSyt !=
+                                  ASFW::Protocols::Audio::IEC61883::SytFormatter::kNoInfo) {
+                const uint16_t syt = secondaryTiming.nextDataSyt;
+                const uint32_t cycle = (static_cast<uint32_t>(syt >> 12) +
+                                        static_cast<uint32_t>(shift & 0xF)) & 0xFU;
+                secondaryTiming.nextDataSyt =
+                    static_cast<uint16_t>((cycle << 12) | (syt & 0x0FFFU));
+            }
             const auto secondaryResult =
                 ivars.runtime.txStreamEngineSecondary.PrepareNextTransmitSlot(
-                    nextPacketToPrepare, timing);
+                    nextPacketToPrepare, secondaryTiming);
             if (secondaryResult ==
                 ASFW::Protocols::Audio::DICE::TxSlotPrepareResult::kPrepared) {
                 ivars.runtime.txSecondaryPrepared.fetch_add(1, std::memory_order_relaxed);
@@ -933,8 +975,11 @@ PrimaryTxArmResult ArmPrimaryTxProducer(
     ivars.runtime.txStartupTrace = {};
     // Scope the temporary cold-start capture to Focusrite. Transport's
     // diagnostic contract is neutral and disabled for other producers.
+    // Avid (0x00a07e) too while composite devices are investigated (#280):
+    // compare what the primary and secondary queues actually transmit.
     ivars.runtime.txSlotProvider.queueControl->diagnosticCaptureEnabled.store(
-        ivars.device.vendorId == 0x00130eU, std::memory_order_release);
+        ivars.device.vendorId == 0x00130eU || ivars.device.vendorId == 0x00a07eU,
+        std::memory_order_release);
     if (ivars.device.vendorId == 0x00130eU) {
         ivars.runtime.txStartupClientTrace.ArmJoin();
         ASFW_LOG(DirectAudio,
@@ -992,6 +1037,27 @@ PrimaryTxArmResult ArmPrimaryTxProducer(
 }
 
 void DrainTxStartupDiagnostics(ASFWAudioDriver_IVars& ivars) noexcept {
+    // Secondary queue (composite devices, #280): the first captured packets,
+    // decoded like the primary's, so the two streams can be compared.
+    if (const auto* queue2 = ivars.runtime.txSlotProviderSecondary.queueControl;
+        ivars.runtime.txSecondaryActive.load(std::memory_order_relaxed) && queue2 &&
+        queue2->diagnosticCaptureEnabled.load(std::memory_order_relaxed)) {
+        const uint32_t count2 = std::min(queue2->diagnosticPacketCount.load(std::memory_order_acquire),
+                                         ASFW::Isoch::kTxDiagnosticCapacity);
+        while (ivars.runtime.txSecondaryDiagCursor < count2) {
+            const auto& raw = queue2->diagnosticPackets[ivars.runtime.txSecondaryDiagCursor++];
+            if (ivars.runtime.txSecondaryDiagCursor > 6) continue;
+            const auto packet = ASFW::Audio::Runtime::DecodeTxStartupPacket(
+                raw, false, ivars.runtime.txStreamEngineSecondary.StreamConfig().pcmChannels);
+            ASFW_LOG(DirectAudio,
+                     "[TxStartupPacket2] pkt=%llu ct=%08x status=%08x h0=%08x len=%u meta=%u dma=%u "
+                     "dbs=%u dbc=%u fdf=%02x syt=%04x valid=%u",
+                     raw.packetIndex, raw.cycleTimestamp, raw.statusWord, packet.isochHeader,
+                     raw.payloadLength, raw.metadataMatches ? 1U : 0U,
+                     raw.descriptorMatches ? 1U : 0U, packet.dbs, packet.dbc, packet.fdf,
+                     packet.syt, packet.valid ? 1U : 0U);
+        }
+    }
     const auto* queue = ivars.runtime.txSlotProvider.queueControl;
     if (!queue || !queue->diagnosticCaptureEnabled.load(std::memory_order_relaxed)) return;
     auto& client = ivars.runtime.txStartupClientTrace;

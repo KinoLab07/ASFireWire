@@ -715,6 +715,12 @@ kern_return_t ASFWAudioDevice::StartOrJoinWire(IOUserAudioStartStopFlags in_flag
             auto* queueControl2 = reinterpret_cast<ASFW::Isoch::IsochTxQueueControl*>(ivars.txControlMapSecondary->GetAddress());
 
             queueControl2->ResetProducerForStart();
+            queueControl2->diagnosticPacketCount.store(0, std::memory_order_relaxed);
+            queueControl2->diagnosticCaptureEnabled.store(ivars.device.vendorId == 0x00a07eU,
+                                                         std::memory_order_release);
+            ivars.runtime.txSecondaryDiagCursor = 0;
+            ivars.runtime.txSecondaryCycleDelta =
+                ::AudioDriverRuntimeState::kSecondaryCycleDeltaUnknown;
 
             ivars.runtime.txSlotProviderSecondary.payloadBase = payloadBase2;
             ivars.runtime.txSlotProviderSecondary.metadataRing = metadataRing2;
