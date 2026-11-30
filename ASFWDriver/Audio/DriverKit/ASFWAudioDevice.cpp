@@ -721,6 +721,8 @@ kern_return_t ASFWAudioDevice::StartOrJoinWire(IOUserAudioStartStopFlags in_flag
             ivars.runtime.txSecondaryDiagCursor = 0;
             ivars.runtime.txSecondaryCycleDelta =
                 ::AudioDriverRuntimeState::kSecondaryCycleDeltaUnknown;
+            ivars.runtime.txSecondaryFrameShift = 0;
+            ivars.runtime.txSecondarySytShiftTicks = 0;
 
             ivars.runtime.txSlotProviderSecondary.payloadBase = payloadBase2;
             ivars.runtime.txSlotProviderSecondary.metadataRing = metadataRing2;

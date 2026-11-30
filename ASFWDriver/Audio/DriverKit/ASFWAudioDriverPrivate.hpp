@@ -309,6 +309,11 @@ struct AudioDriverRuntimeState {
     // until both have completed one.
     static constexpr int32_t kSecondaryCycleDeltaUnknown = INT32_MIN;
     int32_t txSecondaryCycleDelta{kSecondaryCycleDeltaUnknown};
+    // From that offset: how far ahead the secondary's frame cursor starts and
+    // how many ticks its SYT is shifted, so both units present each frame at
+    // the same instant (SecondaryTxAlignmentFor).
+    int32_t txSecondaryFrameShift{0};
+    int32_t txSecondarySytShiftTicks{0};
 
     ASFW::Encoding::Motu::MotuPayloadWriter motuPayloadWriter;
     ASFW::Audio::Wire::MotuTxTimingStamper motuTxTimingStamper;
@@ -382,6 +387,20 @@ namespace ASFW::Audio::DriverKit {
 [[nodiscard]] uint64_t ProjectTxFrameCursor(uint64_t rxFirstFrame,
                                             uint64_t presentationDeltaTicks,
                                             uint32_t sampleRate) noexcept;
+
+// A secondary stream (second unit of a composite device) whose IT context
+// transmits `cycleDelta` cycles after the master's: its packets carry the
+// frames `frames` ahead of the master's same packet, presented `sytTicks`
+// later. Both units then present every frame at the same instant, and the
+// SYT keeps the lead it had before the context offset ate into it.
+struct SecondaryTxAlignment final {
+    int32_t frames{0};
+    int32_t sytTicks{0};
+};
+[[nodiscard]] SecondaryTxAlignment SecondaryTxAlignmentFor(int32_t cycleDelta,
+                                                           uint32_t sampleRate) noexcept;
+// SYT + ticks, wrapping the 4-bit cycle field (16 cycles of 3072 ticks).
+[[nodiscard]] uint16_t ShiftSyt(uint16_t syt, int32_t ticks) noexcept;
 
 // Physical direct-memory geometry may be wider than the CoreAudio-visible
 // topology. DICE devices can require a hidden return stream for clock/control

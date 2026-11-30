@@ -49,6 +49,30 @@ uint64_t ProjectTxFrameCursor(uint64_t rxFirstFrame,
            (presentationDeltaTicks * sampleRate) / ASFW::Timing::kTicksPerSecond;
 }
 
+// δ cycles of 125 µs hold δ·rate/8000 frames (6 at 48 kHz, 5.5125 at
+// 44.1 kHz): the cursor moves by the nearest whole frame and the SYT by that
+// frame count's exact ticks, so at 44.1 kHz the SYT shift differs from δ
+// cycles by under half a frame (< 280 ticks) -- inside the ~9000-tick lead.
+SecondaryTxAlignment SecondaryTxAlignmentFor(int32_t cycleDelta, uint32_t sampleRate) noexcept {
+    if (cycleDelta == 0 || sampleRate == 0) {
+        return {};
+    }
+    const int64_t num = static_cast<int64_t>(cycleDelta) * sampleRate;
+    const int64_t frames = (num >= 0 ? num + 4000 : num - 4000) / 8000;
+    const int64_t tickNum = frames * static_cast<int64_t>(ASFW::Timing::kTicksPerSecond);
+    const int64_t half = static_cast<int64_t>(sampleRate / 2);
+    const int64_t ticks = (tickNum >= 0 ? tickNum + half : tickNum - half) / sampleRate;
+    return {static_cast<int32_t>(frames), static_cast<int32_t>(ticks)};
+}
+
+uint16_t ShiftSyt(uint16_t syt, int32_t ticks) noexcept {
+    constexpr int64_t kTicksPerCycle = 3072;
+    constexpr int64_t kSpan = 16 * kTicksPerCycle;
+    const int64_t now = static_cast<int64_t>(syt >> 12) * kTicksPerCycle + (syt & 0x0FFFU);
+    const int64_t moved = ((now + ticks) % kSpan + kSpan) % kSpan;
+    return static_cast<uint16_t>(((moved / kTicksPerCycle) << 12) | (moved % kTicksPerCycle));
+}
+
 namespace {
 
 // MOTU diagnostics: one coarse heartbeat and acquisition/resync edges.
@@ -634,10 +658,8 @@ uint32_t PrepareTransmitSlots(ASFWAudioDriver_IVars& ivars,
                     const bool aligned =
                         ivars.runtime.txStreamEngine
                             .AlignFrameCursorOnce(alignedFrame);
-                    if (ivars.runtime.txSecondaryActive) {
-                        (void)ivars.runtime.txStreamEngineSecondary
-                            .AlignFrameCursorOnce(alignedFrame);
-                    }
+                    // The secondary's cursor is aligned with the shadowed
+                    // packet below, once its context offset is known.
                     // Fires once at stream start, then again each time replay
                     // recovers after a stall re-armed the cursor. A 2nd+ line is
                     // the self-heal closing a deficit that would otherwise be
@@ -661,6 +683,9 @@ uint32_t PrepareTransmitSlots(ASFWAudioDriver_IVars& ivars,
             ApplyMotuSphServoInput(ivars, *directControl, timing);
         }
 
+        // The master's first frame in this packet: the secondary's cursor is
+        // aligned against it (below).
+        const uint64_t masterFrameAtPacket = ivars.runtime.txStreamEngine.NextAudioFrame();
         const auto prepareResult =
             ivars.runtime.txStreamEngine.PrepareNextTransmitSlot(
                 nextPacketToPrepare,
@@ -746,22 +771,39 @@ uint32_t PrepareTransmitSlots(ASFWAudioDriver_IVars& ivars,
                     int32_t delta = (c2 - c1 + 8000) % 8000;
                     if (delta > 4000) delta -= 8000;
                     ivars.runtime.txSecondaryCycleDelta = delta;
+                    const auto alignment = ASFW::Audio::DriverKit::SecondaryTxAlignmentFor(
+                        delta, ivars.runtime.txStreamEngine.StreamConfig().sampleRate);
+                    ivars.runtime.txSecondaryFrameShift = alignment.frames;
+                    ivars.runtime.txSecondarySytShiftTicks = alignment.sytTicks;
                     ASFW_LOG(DirectAudio,
                              "[TxSecondary] secondary context transmits %d cycle(s) after the "
-                             "master (pkt0 cycles %d / %d); shifting its SYT by that",
-                             delta, c1, c2);
+                             "master (pkt0 cycles %d / %d); its frames run %d ahead, SYT +%d ticks",
+                             delta, c1, c2, alignment.frames, alignment.sytTicks);
                 }
             }
-            const int32_t shift = ivars.runtime.txSecondaryCycleDelta == kUnknown
-                                      ? 0
-                                      : ivars.runtime.txSecondaryCycleDelta;
-            if (shift != 0 && secondaryTiming.nextDataSyt !=
-                                  ASFW::Protocols::Audio::IEC61883::SytFormatter::kNoInfo) {
-                const uint16_t syt = secondaryTiming.nextDataSyt;
-                const uint32_t cycle = (static_cast<uint32_t>(syt >> 12) +
-                                        static_cast<uint32_t>(shift & 0xF)) & 0xFU;
-                secondaryTiming.nextDataSyt =
-                    static_cast<uint16_t>((cycle << 12) | (syt & 0x0FFFU));
+            // Same frame, same instant on both units (#280; measured 78
+            // frames loopback skew before, 30 of them on output). Only once
+            // the offset is known: until then the secondary waits unaligned.
+            if (ivars.runtime.txSecondaryCycleDelta != kUnknown &&
+                ivars.runtime.txStreamEngine.IsFrameCursorAligned() &&
+                !ivars.runtime.txStreamEngineSecondary.IsFrameCursorAligned()) {
+                const int64_t start = static_cast<int64_t>(masterFrameAtPacket) +
+                                      ivars.runtime.txSecondaryFrameShift;
+                if (start >= 0 &&
+                    ivars.runtime.txStreamEngineSecondary.AlignFrameCursorOnce(
+                        static_cast<uint64_t>(start))) {
+                    ASFW_LOG(DirectAudio,
+                             "[TxSecondary] frame cursor -> %lld (master %llu %+d)",
+                             static_cast<long long>(start),
+                             static_cast<unsigned long long>(masterFrameAtPacket),
+                             ivars.runtime.txSecondaryFrameShift);
+                }
+            }
+            if (ivars.runtime.txSecondarySytShiftTicks != 0 &&
+                secondaryTiming.nextDataSyt !=
+                    ASFW::Protocols::Audio::IEC61883::SytFormatter::kNoInfo) {
+                secondaryTiming.nextDataSyt = ASFW::Audio::DriverKit::ShiftSyt(
+                    secondaryTiming.nextDataSyt, ivars.runtime.txSecondarySytShiftTicks);
             }
             const auto secondaryResult =
                 ivars.runtime.txStreamEngineSecondary.PrepareNextTransmitSlot(

@@ -1918,3 +1918,36 @@ TEST(AudioDriverTxProducerTests, ReplayBootstrapRatesAreTheProfiles) {
     }
     EXPECT_FALSE(digi.RxReplayBootstrapSupportsRate(96000));
 }
+
+// Two chained units (#280): the secondary IT context transmits δ cycles after
+// the master's. Its packets carry the frames δ cycles' worth ahead, presented
+// that much later, so each frame sounds on both units at the same instant.
+TEST(SecondaryTxAlignment, FramesAndTicksForTheContextOffset) {
+    using ASFW::Audio::DriverKit::SecondaryTxAlignmentFor;
+    // 48 kHz: 6 frames and 3072 ticks (one cycle) per cycle of offset.
+    const auto a48 = SecondaryTxAlignmentFor(5, 48000);
+    EXPECT_EQ(a48.frames, 30);
+    EXPECT_EQ(a48.sytTicks, 5 * 3072);
+    // 44.1 kHz: 5 * 5.5125 = 27.56 -> 28 frames, whose exact ticks are
+    // 28 * 24576000 / 44100 = 15603.8 -> 15604 (vs 15360 for 5 whole cycles).
+    const auto a44 = SecondaryTxAlignmentFor(5, 44100);
+    EXPECT_EQ(a44.frames, 28);
+    EXPECT_EQ(a44.sytTicks, 15604);
+    // A secondary that starts first runs behind instead.
+    const auto early = SecondaryTxAlignmentFor(-2, 48000);
+    EXPECT_EQ(early.frames, -12);
+    EXPECT_EQ(early.sytTicks, -2 * 3072);
+    EXPECT_EQ(SecondaryTxAlignmentFor(0, 48000).frames, 0);
+}
+
+TEST(SecondaryTxAlignment, ShiftSytWrapsTheCycleField) {
+    using ASFW::Audio::DriverKit::ShiftSyt;
+    // Whole cycles move only the cycle nibble (what the old shift did).
+    EXPECT_EQ(ShiftSyt(0x2123, 3 * 3072), 0x5123);
+    // Ticks carry into the cycle nibble: 0x0BFF (cycle 0, 3071) + 1 = cycle 1, 0.
+    EXPECT_EQ(ShiftSyt(0x0BFF, 1), 0x1000);
+    // The 4-bit cycle field wraps.
+    EXPECT_EQ(ShiftSyt(0xF100, 2 * 3072), 0x1100);
+    // Negative shifts wrap the other way.
+    EXPECT_EQ(ShiftSyt(0x0010, -0x20), static_cast<uint16_t>((15 << 12) | (3072 - 0x10)));
+}
