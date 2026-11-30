@@ -247,8 +247,9 @@ TEST(CompositeDeviceProtocol, StartRunsEachStageOnThePrimaryThenTheSecondary) {
         "A arm_rx",               "B arm_rx",
         "A arm_tx",               "B arm_tx",
         "A confirm",              "B confirm",
-        // The secondary's receiver lock is checked once both run.
-        "B health",
+        // The secondary's receiver lock is checked once both run; once it
+        // locks, the secondary follows the primary's clock through it.
+        "B health",               "B follow_clock",
     };
     EXPECT_EQ(p.trace, expected);
 }
@@ -285,6 +286,8 @@ TEST(CompositeDeviceProtocol, AnUnlockedSecondaryAsksForFollowUpRestartsThenGive
     EXPECT_TRUE(family.Confirm().has_value());
     EXPECT_FALSE(family.TakeRestartRequest());
     EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("B stop")), 0);
+    EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("B follow_clock")), 0)
+        << "an unlocked receiver has no clock to follow";
 
     // A locked start resets the count and asks for nothing.
     p.b->locked = true;

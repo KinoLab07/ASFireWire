@@ -12,9 +12,10 @@
 // units as one CoreAudio device.
 //
 // Each family stage runs on the primary, then the secondary; stopping runs in
-// reverse. The units are not clock-locked to each other yet (no word clock
-// link): the secondary drifts against the primary, which is audible as an
-// occasional glitch on its channels. A shared clock is the follow-up.
+// reverse. Once the secondary's receiver locks, Confirm moves its media clock
+// onto that stream (DICE ARX1), so both units run on the primary's clock
+// without a word clock cable; if that switch does not hold, the secondary
+// stays on its own clock and drifts (an occasional glitch on its channels).
 //
 // Lifetime: the two unit protocols stay owned by AudioRuntimeRegistry under
 // their own keys. This object only holds shared references and never

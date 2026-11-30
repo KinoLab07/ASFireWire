@@ -766,18 +766,31 @@ IOReturn DICETcatProtocol::FollowReceivedStreamClock() {
     if (wanted != previous && !deviceIo_.WriteQuad(global + GlobalOffset::kClockSelect, wanted)) {
         return kIOReturnNotWritable;
     }
-    // Lock takes a few packets; give it up to 500 ms.
-    for (uint32_t waited = 0; waited <= 500; waited += 10) {
+    // Hardware, 2026-11-30 (Mbox Pro, stream running): right after the write
+    // STATUS still shows the internal clock's lock bit, drops to 0x200 while
+    // the PLL re-acquires, and reads 0x201 again after 500..1000 ms. So wait
+    // out the stale bit, then require the lock to hold for several reads.
+    constexpr uint32_t kSettleMs = 300;
+    constexpr uint32_t kTimeoutMs = 3000;
+    constexpr uint32_t kPollMs = 50;
+    constexpr uint32_t kStableReads = 6;  // 300 ms of continuous lock
+    IOSleep(kSettleMs);
+    uint32_t stable = 0;
+    uint32_t lastStatus = 0;
+    for (uint32_t waited = kSettleMs; waited <= kTimeoutMs; waited += kPollMs) {
         const auto status = deviceIo_.ReadQuad(global + GlobalOffset::kStatus);
-        if (status && (*status & 1U) != 0) {
+        lastStatus = status ? *status : 0;
+        stable = (status && (*status & 1U) != 0) ? stable + 1 : 0;
+        if (stable >= kStableReads) {
             ASFW_LOG(DICE, "[ClockFollow] following the received stream (ARX1) status=0x%08x after %u ms",
                      *status, waited);
             return kIOReturnSuccess;
         }
-        IOSleep(10);
+        IOSleep(kPollMs);
     }
     (void)deviceIo_.WriteQuad(global + GlobalOffset::kClockSelect, previous);
-    ASFW_LOG(DICE, "[ClockFollow] ARX1 did not lock in 500 ms; restored clock 0x%08x", previous);
+    ASFW_LOG(DICE, "[ClockFollow] ARX1 did not hold lock in %u ms (status=0x%08x); restored clock 0x%08x",
+             kTimeoutMs, lastStatus, previous);
     return kIOReturnTimeout;
 }
 

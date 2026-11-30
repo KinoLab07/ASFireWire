@@ -304,16 +304,24 @@ std::expected<DuplexConfirmResult, IOReturn> CompositeDeviceProtocol::Confirm() 
                        secondaryGuid_, secondary.error());
         return std::unexpected(secondary.error());
     }
-    // Clock sharing over FireWire (secondary on ARX1) is NOT enabled yet.
-    // Hardware, 2026-11-27: switching the running secondary to ARX1 by hand
-    // locked (STATUS 0x201, EXT 0x40) and kept playing; doing it here, right
-    // after Confirm, read a stale lock bit at 0 ms, the unit then lost lock
-    // (0x200) and its receiver stopped seeing the stream (EXT 0x00) even
-    // after returning to the internal clock, until a reboot.
-    // FollowReceivedStreamClock() stays for that investigation.
     // DICE EXT_STATUS bit 6: ARX1 (the first receiver) locked to its stream.
+    // Once it is, the secondary takes its media clock from that stream (ARX1),
+    // whose presentation times are the primary's: both units then run on the
+    // primary's clock and the secondary stops drifting.
+    // Hardware, 2026-11-27: switching here failed while the secondary's
+    // receiver accepted its stream on only half the starts (fixed by the SYT
+    // start-offset shift) and while the lock check read a stale bit; on
+    // 2026-11-30 the switch locked after ~1 s and held.
     if (AwaitSecondaryReceiverLock(1500)) {
         unlockedStarts_ = 0;
+        const IOReturn follow = secondary_->FollowReceivedStreamClock();
+        if (follow == kIOReturnSuccess) {
+            ASFW_LOG(Audio, "[Composite] secondary 0x%016llx clock: follows the primary (ARX1)",
+                     secondaryGuid_);
+        } else {
+            ASFW_LOG(Audio, "[Composite] secondary 0x%016llx clock: internal, free-running (kr=0x%08x)",
+                     secondaryGuid_, follow);
+        }
     } else if (++unlockedStarts_ <= kMaxUnlockedStarts) {
         ASFW_LOG(Audio,
                  "[Composite] secondary 0x%016llx receiver not locked; requesting a follow-up "
