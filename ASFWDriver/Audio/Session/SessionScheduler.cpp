@@ -5,6 +5,8 @@
 
 #include "SessionScheduler.hpp"
 
+#include <string_view>
+
 #include "SessionClock.hpp"
 
 #include "../Protocols/IDeviceProtocol.hpp"
@@ -797,7 +799,7 @@ IOReturn SessionScheduler::StartStreams(const Wanted& wanted, const Discovery::D
             discoveredConfig = std::move(config);
     }
     FamilyDriver& family = BindFamily(*protocol);
-    const auto result = restart_.Run(RestartRoutine::Request{
+    const RestartRoutine::Request request{
         .guid = guid_,
         .record = record,
         .family = &family,
@@ -809,7 +811,8 @@ IOReturn SessionScheduler::StartStreams(const Wanted& wanted, const Discovery::D
         .superseded = [this] {
             return IsRetired() || !halAttached_.load(std::memory_order_acquire);
         },
-    });
+    };
+    const auto result = restart_.Run(request);
 
     if (result) {
         actual.state = SessionState::Running;
@@ -823,6 +826,10 @@ IOReturn SessionScheduler::StartStreams(const Wanted& wanted, const Discovery::D
         }
         StoreActual(actual);
         if (TakeFollowUpRestartDue()) {
+            followUpDue_.store(true, std::memory_order_release);
+        } else if (family.TakeRestartRequest()) {
+            ASFW_LOG(Audio, "[Session] family asked for a follow-up full restart GUID=%llx", guid_);
+            followUpPending_.store(true, std::memory_order_release);
             followUpDue_.store(true, std::memory_order_release);
         }
         return kIOReturnSuccess;

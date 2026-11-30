@@ -269,19 +269,30 @@ TEST(CompositeDeviceProtocol, ASecondaryFailureFailsTheStage) {
     EXPECT_EQ(p.trace, (std::vector<std::string>{"A arm_rx", "B arm_rx"}));
 }
 
-// A start whose secondary receiver never locks restarts the secondary alone.
-TEST(CompositeDeviceProtocol, AnUnlockedSecondaryIsRestartedAloneAfterConfirm) {
+// A start whose secondary receiver does not lock still succeeds (a failed
+// start would unpublish the device) and asks for a follow-up full restart,
+// three times in a row; the fourth runs with the primary only.
+TEST(CompositeDeviceProtocol, AnUnlockedSecondaryAsksForFollowUpRestartsThenGivesUp) {
     Pair p;
     auto& family = *p.composite->AsFamilyDriver();
-    ASSERT_TRUE(family.Configure(CompositeChannels(), AudioClockConfig{.sampleRateHz = 48000}).has_value());
     p.b->locked = false;
-    p.trace.clear();
-    ASSERT_TRUE(family.Confirm().has_value());
-    // Three restarts of B only; A is confirmed once and never touched again.
-    EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("A confirm")), 1);
-    EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("B stop")), 3);
-    EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("A stop")), 0);
-    EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("B configure out=5 in=6")), 3);
+    for (int start = 1; start <= 3; ++start) {
+        SCOPED_TRACE(start);
+        EXPECT_TRUE(family.Confirm().has_value());
+        EXPECT_TRUE(family.TakeRestartRequest());
+        EXPECT_FALSE(family.TakeRestartRequest()) << "consumed once";
+    }
+    EXPECT_TRUE(family.Confirm().has_value());
+    EXPECT_FALSE(family.TakeRestartRequest());
+    EXPECT_EQ(std::count(p.trace.begin(), p.trace.end(), std::string("B stop")), 0);
+
+    // A locked start resets the count and asks for nothing.
+    p.b->locked = true;
+    EXPECT_TRUE(family.Confirm().has_value());
+    EXPECT_FALSE(family.TakeRestartRequest());
+    p.b->locked = false;
+    EXPECT_TRUE(family.Confirm().has_value());
+    EXPECT_TRUE(family.TakeRestartRequest());
 }
 
 TEST(CompositeDeviceProtocol, HealthIsLockedOnlyIfBothUnitsAre) {

@@ -28,6 +28,7 @@
 
 #include <DriverKit/IOLib.h>
 
+#include <atomic>
 #include <memory>
 
 namespace ASFW::Audio::Composite {
@@ -85,6 +86,9 @@ public:
     void RebindNotifications(VoidCallback callback) override;
 
     // ---- FamilyDriver ----
+    [[nodiscard]] bool TakeRestartRequest() noexcept override {
+        return restartRequested_.exchange(false, std::memory_order_acq_rel);
+    }
     [[nodiscard]] StartReadinessPolicy GetStartReadinessPolicy() const noexcept override {
         return primaryFamily_->GetStartReadinessPolicy();
     }
@@ -125,15 +129,25 @@ public:
     [[nodiscard]] IOReturn Stop() override;
 
 private:
-    // The secondary's receiver sometimes never locks to its stream on a start
-    // (about half the starts on two Mbox Pro, 2026-11-27; a later start
-    // recovers). Wait for ARX1 lock and, failing that, restart the secondary
-    // alone while the primary keeps streaming.
+    // The secondary's receiver locks to its stream on only about half the
+    // starts (two Mbox Pro, 2026-11-27..30). Its stream carries presentation
+    // times the host replays from the PRIMARY's capture stream, while the
+    // secondary runs on its own clock: whether its receiver accepts them
+    // depends on where the two clocks happen to stand at the start. Linux
+    // replays each device's own sequence for this reason (dice-stream.c,
+    // "sequence replay for media clock recovery"). Restarting the secondary
+    // alone keeps the same relation and never helped (0 of 9); a full start
+    // re-draws it. A failed start would unpublish the device (the first start
+    // runs inside publication), so Confirm succeeds and asks the session for a
+    // follow-up full restart (TakeRestartRequest), up to kMaxUnlockedStarts
+    // times in a row; after that the primary plays alone.
+    static constexpr uint32_t kMaxUnlockedStarts = 3;
     [[nodiscard]] bool AwaitSecondaryReceiverLock(uint32_t timeoutMs);
-    [[nodiscard]] bool RestartSecondary();
     [[nodiscard]] PrimaryStreamCounts Counts() const noexcept;
     AudioDuplexChannels lastChannels_{};
     AudioClockConfig lastClock_{};
+    uint32_t unlockedStarts_{0};
+    std::atomic<bool> restartRequested_{false};
     [[nodiscard]] AudioStreamRuntimeCaps MergedOrPrimary(const AudioStreamRuntimeCaps& primary,
                                                          const AudioStreamRuntimeCaps& secondary) const noexcept;
 

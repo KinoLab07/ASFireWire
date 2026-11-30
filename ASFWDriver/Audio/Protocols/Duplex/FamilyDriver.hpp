@@ -53,6 +53,10 @@ public:
         uint32_t timeoutMs{1000};
     };
     [[nodiscard]] virtual StartReadinessPolicy GetStartReadinessPolicy() const noexcept { return {}; }
+    // After a start that succeeded: the family asks for one more full restart
+    // (consumed by the call). A composite device uses it when its secondary
+    // unit did not lock (#280); a failed start would unpublish the device.
+    [[nodiscard]] virtual bool TakeRestartRequest() noexcept { return false; }
     virtual ~FamilyDriver() = default;
 
     // Service teardown: once `cancel` reads true, waits give up and no new

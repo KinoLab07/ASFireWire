@@ -312,17 +312,20 @@ std::expected<DuplexConfirmResult, IOReturn> CompositeDeviceProtocol::Confirm() 
     // after returning to the internal clock, until a reboot.
     // FollowReceivedStreamClock() stays for that investigation.
     // DICE EXT_STATUS bit 6: ARX1 (the first receiver) locked to its stream.
-    if (!AwaitSecondaryReceiverLock(1000)) {
-        bool recovered = false;
-        for (uint32_t attempt = 1; attempt <= 3 && !recovered; ++attempt) {
-            ASFW_LOG(Audio,
-                     "[Composite] secondary 0x%016llx receiver not locked; restarting it alone "
-                     "(attempt %u)",
-                     secondaryGuid_, attempt);
-            recovered = RestartSecondary() && AwaitSecondaryReceiverLock(1000);
-        }
-        ASFW_LOG(Audio, "[Composite] secondary 0x%016llx receiver %{public}s", secondaryGuid_,
-                 recovered ? "locked after restart" : "still not locked; its outputs stay silent");
+    if (AwaitSecondaryReceiverLock(1500)) {
+        unlockedStarts_ = 0;
+    } else if (++unlockedStarts_ <= kMaxUnlockedStarts) {
+        ASFW_LOG(Audio,
+                 "[Composite] secondary 0x%016llx receiver not locked; requesting a follow-up "
+                 "full restart (%u of %u)",
+                 secondaryGuid_, unlockedStarts_, kMaxUnlockedStarts);
+        restartRequested_.store(true, std::memory_order_release);
+    } else {
+        ASFW_LOG(Audio,
+                 "[Composite] secondary 0x%016llx receiver not locked after %u full starts; "
+                 "running with the primary only (secondary outputs silent)",
+                 secondaryGuid_, kMaxUnlockedStarts + 1);
+        unlockedStarts_ = 0;
     }
     DuplexConfirmResult joined = *primary;
     joined.channels = JoinChannels(primary->channels, secondary->channels);
@@ -345,18 +348,6 @@ bool CompositeDeviceProtocol::AwaitSecondaryReceiverLock(uint32_t timeoutMs) {
         IOSleep(100);
     }
     return false;
-}
-
-bool CompositeDeviceProtocol::RestartSecondary() {
-    const PrimaryStreamCounts counts = Counts();
-    const AudioDuplexChannels channels = SecondaryChannels(lastChannels_, counts);
-    (void)secondaryFamily_->Stop();
-    (void)secondary_->UseInternalClock();
-    if (!secondaryFamily_->Configure(channels, lastClock_)) return false;
-    if (!secondaryFamily_->AssignChannels(channels)) return false;
-    if (!secondaryFamily_->ArmDeviceRx()) return false;
-    if (!secondaryFamily_->ArmDeviceTxAndEnable()) return false;
-    return secondaryFamily_->Confirm().has_value();
 }
 
 std::expected<DuplexClockApplyResult, IOReturn>
